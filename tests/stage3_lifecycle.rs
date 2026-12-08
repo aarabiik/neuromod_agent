@@ -1,0 +1,272 @@
+//! Stages 3-5 lifecycle tests: Ontogenesis, AWAKE->SLEEP->EVAL COMMIT, atomic ROLLBACK of BOTH brains + Poison Marking, loop-breaker, 3-cycle stability.
+
+use neuromod_agent::loop_engine::{AgentOrchestrator, EvalMetrics, SleepConfig};
+use neuromod_agent::memory::{AffectiveMemory, BrainBridge, EndocrineCore};
+use neuromod_agent::model::{AgentTokenizer, DualWeightConfig, DualWeightLM, ExpertBank};
+use neuromod_agent::sandbox::build_default_registry;
+use neuromod_agent::training::OntogenesisConfig;
+use serde_json::json;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+fn make_orchestrator(name: &str, fatigue_max: f32) -> (AgentOrchestrator, PathBuf) {
+    let root = std::env::temp_dir().join(format!("neuromod_s3_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let tok = AgentTokenizer::train(512, &[]);
+    let cfg = DualWeightConfig::small_for_tests(tok.vocab_size());
+    let model = DualWeightLM::new(cfg.clone(), 42).unwrap();
+    let endo = EndocrineCore::new(fatigue_max);
+    let mem = AffectiveMemory::open(root.join("memory.bin")).unwrap();
+    let brain = Arc::new(Mutex::new(BrainBridge::new(cfg.d_model, 128, 42)));
+    let reg = build_default_registry(root.join("workspace"), brain.clone(), 5.0, false, None).unwrap();
+    let bank = ExpertBank::new(root.join("experts"), cfg, 4).unwrap();
+    let bench_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("eval_benchmarks");
+
+    let orch = AgentOrchestrator::new(
+        model, tok, endo, mem, brain, reg, bench_dir, root.join("checkpoints"),
+        Some(bank),
+        SleepConfig { batch_size: 2, k_steps: 4, max_seq_len: 128, base_lr: 1e-3, ..Default::default() },
+        Some(root.join("metrics.jsonl")),
+        6,
+        0.40,
+    )
+    .unwrap();
+    (orch, root)
+}
+
+#[test]
+fn test_ontogenesis_reduces_loss_and_seeds_anchors() {
+    let (mut orch, root) = make_orchestrator("onto", 5.0);
+    let cfg = OntogenesisConfig {
+        steps: 14, batch_size: 4, max_seq_len: 128, lr: 5e-3, n_synthetic_react: 10, ..Default::default()
+    };
+    let rep = orch.bootstrap_ontogenesis(&cfg, &[]).unwrap();
+    assert_eq!(rep.steps, 14);
+    assert_eq!(rep.anchors_added, 10);
+    assert!(rep.kb_facts_added >= 8);
+    assert!(rep.loss_history.iter().all(|v| v.is_finite()));
+    assert!(rep.final_loss < rep.initial_loss, "Loss did not drop: {} -> {}", rep.initial_loss, rep.final_loss);
+    assert!(orch.ewc.is_initialized());
+    let base = orch.baseline_metrics.as_ref().unwrap();
+    assert!((base.s_exec - 1.0).abs() < 1e-5, "s_exec was {}", base.s_exec);
+    assert!((base.fsm_valid_rate - 1.0).abs() < 1e-5);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_full_awake_sleep_eval_commit() {
+    let (mut orch, root) = make_orchestrator("commit", 1.5);
+    orch.bootstrap_ontogenesis(
+        &OntogenesisConfig { steps: 8, batch_size: 4, max_seq_len: 128, lr: 4e-3, n_synthetic_react: 8, ..Default::default() },
+        &[],
+    ).unwrap();
+
+    let mut good_planner = |step_idx: usize, _goal: &str, _traces: &[_]| {
+        if step_idx == 0 {
+            Some(json!({"tool": "CodeExec", "args": {"code": "let s: i64 = (1..=5).sum(); assert_eq!(s, 15); println!(\"{s}\");"}}))
+        } else {
+            None
+        }
+    };
+    let res = orch.run_awake_step(Some("Вычисли сумму от 1 до 5 на Rust"), None, Some(&mut good_planner), false).unwrap();
+    assert!(res.verified && res.total_reward >= 0.5);
+    assert_eq!(res.active_expert, "coding");
+
+    let fast_before = orch.model.fast_weight_norms();
+    assert!(fast_before.values().any(|&n| n > 0.0));
+    let w_slow_before = orch.model.layers[2].ffn.w_down.clone();
+
+    let target_s = orch.baseline_metrics.as_ref().unwrap().s_total + 0.02;
+    let eval_ok = || EvalMetrics {
+        s_total: target_s.max(0.95), s_regression: 0.85, s_exec: 1.0, s_kb_frontier: 1.0,
+        mean_nll: 1.8, fsm_valid_rate: 1.0, exec_pass_count: 3, exec_total_count: 3, kb_recall_rate: 1.0,
+    };
+    let cycle = orch.run_sleep_eval_cycle(1, 1, Some(&eval_ok)).unwrap();
+    assert!(cycle.decision.committed);
+    assert!(!cycle.sleep_report.skipped_grad);
+    assert_eq!(cycle.sleep_report.steps_executed, 4);
+    assert_ne!(orch.model.layers[2].ffn.w_down, w_slow_before);
+    assert!((orch.endocrine.fatigue - 0.0).abs() < 1e-6);
+
+    let fast_after = orch.model.fast_weight_norms();
+    for (k, &nb) in &fast_before {
+        assert!(fast_after[k] < nb);
+    }
+    assert!(root.join("metrics.jsonl").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_eval_failure_atomic_rollback_both_brains_and_poison_marking() {
+    let (mut orch, root) = make_orchestrator("rollback", 10.0);
+    orch.bootstrap_ontogenesis(
+        &OntogenesisConfig { steps: 6, batch_size: 4, max_seq_len: 128, lr: 4e-3, n_synthetic_react: 6, ..Default::default() },
+        &[],
+    ).unwrap();
+
+    let ep_id = orch.memory.add_episode(
+        "<|bos|><|user|>Тестовый эпизод для проверки отката",
+        "<|tool_call|>{\"tool\":\"CodeExec\",\"args\":{\"code\":\"println!(\\\"1\\\");\"}}<|tool_end|><|obs|>1<|obs_end|>",
+        "<|assistant|>Результат 1.<|eos|>",
+        0.8, [0.2, 0.2, 0.2, 0.7, 0.0, 0.1], true, false, 1.0, None,
+    );
+    // Add weak synapse (0.06) that SLEEP prunes (0.06 * 0.9 = 0.054 < 0.055)
+    {
+        let mut b = orch.brain.lock().unwrap();
+        b.reinforce(&["alpha_rollback".into(), "beta_rollback".into()], 0.3, 0.2);
+    }
+    orch.sleep_config.rust_prune_threshold = 0.055;
+
+    let params_pre: Vec<Vec<f32>> = orch.model.param_slices().iter().map(|s| s.to_vec()).collect();
+    let (rust_snap_pre, rust_stats_pre) = {
+        let b = orch.brain.lock().unwrap();
+        (b.snapshot().unwrap(), b.stats())
+    };
+    let lr_pre = orch.current_sleep_lr;
+
+    let eval_fail = || EvalMetrics {
+        s_total: 0.10, s_regression: 0.10, s_exec: 0.0, s_kb_frontier: 0.0,
+        mean_nll: 12.0, fsm_valid_rate: 0.0, exec_pass_count: 0, exec_total_count: 3, kb_recall_rate: 0.0,
+    };
+
+    // 1st failed SLEEP -> ROLLBACK #1
+    let c1 = orch.run_sleep_eval_cycle(10, 0, Some(&eval_fail)).unwrap();
+    assert!(!c1.decision.committed);
+    assert!(c1.sleep_report.rust_pruned >= 1);
+    {
+        let b = orch.brain.lock().unwrap();
+        assert_eq!(b.stats(), rust_stats_pre);
+        assert_eq!(b.snapshot().unwrap(), rust_snap_pre);
+    }
+    let params_post: Vec<Vec<f32>> = orch.model.param_slices().iter().map(|s| s.to_vec()).collect();
+    assert_eq!(params_pre, params_post);
+    assert!((orch.current_sleep_lr - lr_pre * 0.5).abs() < 1e-7);
+    assert_eq!(orch.memory.get_episode(ep_id).unwrap().fail_count, 1);
+    assert!(!orch.memory.get_episode(ep_id).unwrap().poisoned);
+
+    // 2nd failed SLEEP -> ROLLBACK #2 -> Poison Marking!
+    let c2 = orch.run_sleep_eval_cycle(11, 0, Some(&eval_fail)).unwrap();
+    assert!(!c2.decision.committed);
+    assert!(c2.decision.poisoned_ids.contains(&ep_id));
+    assert!(orch.memory.get_episode(ep_id).unwrap().poisoned);
+
+    // 3rd SLEEP has ZERO trainable new episodes -> skips grad, zero rollback loop!
+    let c3 = orch.run_sleep_eval_cycle(12, 0, Some(&eval_fail)).unwrap();
+    assert!(c3.sleep_report.skipped_grad);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_awake_loop_breaker_stops_repeating_errors() {
+    let (mut orch, root) = make_orchestrator("loop_break", 20.0);
+    let threat_before = orch.endocrine.threat();
+    let mut bad_planner = |_step: usize, _goal: &str, _traces: &[_]| {
+        Some(json!({"tool": "FileRead", "args": {"path": "does_not_exist.txt"}}))
+    };
+    let res = orch.run_awake_step(Some("Застрянь в чтении"), None, Some(&mut bad_planner), false).unwrap();
+    assert!(res.loop_broken);
+    assert!(res.steps_taken < orch.awake.max_steps);
+    assert!(orch.endocrine.threat() > threat_before);
+    assert!(!res.verified);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_three_consecutive_sleep_cycles_stable() {
+    let (mut orch, root) = make_orchestrator("three_cycles", 10.0);
+    orch.bootstrap_ontogenesis(
+        &OntogenesisConfig { steps: 6, batch_size: 4, max_seq_len: 96, lr: 3e-3, n_synthetic_react: 6, ..Default::default() },
+        &[],
+    ).unwrap();
+    for i in 0..4 {
+        orch.memory.add_episode(
+            format!("<|bos|><|user|>Факт {i}: Rust гарантирует безопасность памяти."),
+            "",
+            format!("<|assistant|>Подтверждено {i}.<|eos|>"),
+            0.6, [0.3, 0.1, 0.2, 0.5, -0.1, 0.2], true, false, 1.0, None,
+        );
+    }
+
+    for cycle_idx in 0..3u64 {
+        let target_s = orch.baseline_metrics.as_ref().unwrap().s_total.max(0.95) + 0.002;
+        let eval_ok = || EvalMetrics {
+            s_total: target_s, s_regression: 0.85, s_exec: 1.0, s_kb_frontier: 1.0,
+            mean_nll: 1.5, fsm_valid_rate: 1.0, exec_pass_count: 3, exec_total_count: 3, kb_recall_rate: 1.0,
+        };
+        let c = orch.run_sleep_eval_cycle(50 + cycle_idx, 0, Some(&eval_ok)).unwrap();
+        assert!(c.decision.committed);
+        assert!(c.sleep_report.mean_loss.is_finite());
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+#[test]
+fn test_imagination_engine_bisociation_critic_and_eureka() {
+    use neuromod_agent::loop_engine::ImaginationEngine;
+    use neuromod_agent::memory::{BrainBridge, SomaticAffectCore};
+    use neuromod_agent::model::{AgentTokenizer, DualWeightConfig, DualWeightLM};
+    use std::sync::{Arc, Mutex};
+
+    let cfg = DualWeightConfig::small_for_tests(256);
+    let tok = AgentTokenizer::train(cfg.vocab_size, &[]);
+    let mut model = DualWeightLM::new(cfg.clone(), 99).unwrap();
+    let mut somatic = SomaticAffectCore::default();
+    let mut brain_raw = BrainBridge::new(cfg.d_model, 64, 42);
+    brain_raw.ingest("f1", "Маяк светит сквозь густой туман и ведет корабли домой.");
+    brain_raw.ingest("f2", "Память сохраняет следы прошлого и помогает строить новые идеи.");
+    brain_raw.ingest("f3", "Ветер переносит перемены над океаном и раздувает паруса.");
+    let docs_before = brain_raw.stats().0;
+    let brain = Arc::new(Mutex::new(brain_raw));
+
+    // Trigger grief first so emotion-driven invention weaves loss + divergent concept!
+    let _ = somatic.process_input("собака умерла");
+    let dopa_before = somatic.chem.dopamine;
+    let inv = ImaginationEngine::invent("придумай образ из того что чувствуешь", &mut model, &tok, &mut somatic, &brain, 777, 3).unwrap();
+
+    assert_eq!(inv.candidates_tried, 3);
+    assert!(!inv.text.is_empty());
+    assert_eq!(inv.concepts.0, "собака");
+    assert!(inv.novelty >= 0.0 && inv.novelty <= 1.0);
+    assert!(inv.coherence >= 0.0 && inv.coherence <= 1.0);
+    assert!(somatic.chem.dopamine > dopa_before, "Eureka must raise dopamine!");
+    let docs_after = brain.lock().unwrap().stats().0;
+    assert_eq!(docs_after, docs_before + 1, "New invention must be stored back into RustBrain!");
+}
+#[test]
+fn test_python_code_inventor_zero_memorization_and_py312_verify() {
+    use neuromod_agent::loop_engine::{parse_io_spec, PythonInventor};
+    use neuromod_agent::memory::{BrainBridge, SomaticAffectCore};
+    use std::sync::{Arc, Mutex};
+
+    let mut inventor = PythonInventor::default();
+    let mut somatic = SomaticAffectCore::default();
+    let brain = Arc::new(Mutex::new(BrainBridge::new(64, 64, 42)));
+
+    // 1. Sum of squares: f(n) = sum(k*k for k in 1..=n) — NOT hardcoded anywhere!
+    let spec1 = parse_io_spec("1->1, 2->5, 3->14, 4->30, 5->55").unwrap();
+    let rep1 = inventor.invent(&spec1, &mut somatic, &brain, 100, 42);
+    assert!(rep1.solved && rep1.verified_by_python, "Failed sum-of-squares: {:?}", rep1);
+    assert!(rep1.eureka_dopamine_delta > 0.0);
+    println!("[Invented #1 Sum-of-Squares in {:.1}ms ({} evals)]:\n{}", rep1.elapsed_ms, rep1.candidates_evaluated, rep1.python_code);
+
+    // 2. Two-argument nonlinear: f(x, y) = x*x + y*y
+    let spec2 = parse_io_spec("(1,2)->5, (2,3)->13, (3,4)->25, (4,5)->41, (2,5)->29").unwrap();
+    let rep2 = inventor.invent(&spec2, &mut somatic, &brain, 100, 99);
+    assert!(rep2.solved && rep2.verified_by_python, "Failed x^2+y^2: {:?}", rep2);
+    println!("[Invented #2 x^2+y^2 in {:.1}ms ({} evals)]:\n{}", rep2.elapsed_ms, rep2.candidates_evaluated, rep2.python_code);
+
+    // 3. Piecewise Collatz step: x//2 if x%2==0 else 3*x+1
+    let spec3 = parse_io_spec("1->4, 2->1, 3->10, 4->2, 5->16, 6->3, 7->22").unwrap();
+    let rep3 = inventor.invent(&spec3, &mut somatic, &brain, 120, 123);
+    assert!(rep3.solved && rep3.verified_by_python, "Failed Collatz step: {:?}", rep3);
+    println!("[Invented #3 Collatz Step in {:.1}ms ({} evals)]:\n{}", rep3.elapsed_ms, rep3.candidates_evaluated, rep3.python_code);
+
+    // 4. Filtered list transform: square only even elements!
+    let spec4 = parse_io_spec("[1,2,3,4,5,6]->[4,16,36], [2,3,5,8]->[4,64], [1,3,5]->[]").unwrap();
+    let rep4 = inventor.invent(&spec4, &mut somatic, &brain, 120, 321);
+    assert!(rep4.solved && rep4.verified_by_python, "Failed filter-even-squares: {:?}", rep4);
+    println!("[Invented #4 Filter Even Squares in {:.1}ms ({} evals)]:\n{}", rep4.elapsed_ms, rep4.candidates_evaluated, rep4.python_code);
+}

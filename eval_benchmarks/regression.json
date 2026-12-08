@@ -1,0 +1,24 @@
+{
+  "version": "1.0",
+  "description": "Hidden regression benchmark strictly outside /sandbox/workspace.",
+  "language_probes": [
+    "<|bos|>Гравитация — универсальное фундаментальное взаимодействие между телами, обладающими массой.<|eos|>",
+    "<|bos|>Фотосинтез — химический процесс преобразования энергии света в энергию органических связей.<|eos|>",
+    "<|bos|>Алгоритм — конечная последовательность точно заданных правил решения задачи.<|eos|>",
+    "<|bos|>В Python функция sorted(xs) возвращает новый отсортированный список.<|eos|>"
+  ],
+  "tool_format_prompts": [
+    {
+      "prompt": "<|bos|><|user|>Найди в базе знаний определение гравитации.<|thought|>Вызову KBQuery.<|tool_call|>",
+      "expected_tools": ["KBQuery", "FileRead", "FileWrite", "CodeExec", "WebSearch"]
+    },
+    {
+      "prompt": "<|bos|><|user|>Вычисли 6 * 7 на Python.<|thought|>Вызову CodeExec.<|tool_call|>",
+      "expected_tools": ["CodeExec", "KBQuery", "FileRead", "FileWrite", "WebSearch"]
+    },
+    {
+      "prompt": "<|bos|><|user|>Прочитай файл notes.txt.<|thought|>Вызову FileRead.<|tool_call|>",
+      "expected_tools": ["FileRead", "FileWrite", "CodeExec", "KBQuery", "WebSearch"]
+    }
+  ]
+}

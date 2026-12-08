@@ -1,0 +1,24 @@
+{
+  "version": "2.0-rust",
+  "description": "Hidden Pure-Rust CodeExec benchmark with deterministic assert_eq! tests (strictly outside /sandbox/workspace).",
+  "tasks": [
+    {
+      "id": "sum_even",
+      "prompt": "Напиши функцию sum_even(nums: &[i64]) -> i64 на Rust.",
+      "reference_solution": "fn sum_even(nums: &[i64]) -> i64 { nums.iter().copied().filter(|x| x % 2 == 0).sum() }\n",
+      "test_code": "fn main() {\n    assert_eq!(sum_even(&[1, 2, 3, 4, 5, 6]), 12);\n    assert_eq!(sum_even(&[]), 0);\n    assert_eq!(sum_even(&[1, 3, 5]), 0);\n    println!(\"PASS_SUM_EVEN\");\n}\n"
+    },
+    {
+      "id": "factorial",
+      "prompt": "Напиши функцию factorial(n: u64) -> u64 на Rust.",
+      "reference_solution": "fn factorial(n: u64) -> u64 { (1..=n).product() }\n",
+      "test_code": "fn main() {\n    assert_eq!(factorial(0), 1);\n    assert_eq!(factorial(1), 1);\n    assert_eq!(factorial(5), 120);\n    println!(\"PASS_FACTORIAL\");\n}\n"
+    },
+    {
+      "id": "is_palindrome",
+      "prompt": "Напиши функцию is_palindrome(s: &str) -> bool на Rust (UTF-8 / кириллица).",
+      "reference_solution": "fn is_palindrome(s: &str) -> bool {\n    let clean: Vec<char> = s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect();\n    clean.iter().eq(clean.iter().rev())\n}\n",
+      "test_code": "fn main() {\n    assert!(is_palindrome(\"А роза упала на лапу Азора\"));\n    assert!(is_palindrome(\"radar\"));\n    assert!(!is_palindrome(\"rustlang\"));\n    println!(\"PASS_PALINDROME\");\n}\n"
+    }
+  ]
+}

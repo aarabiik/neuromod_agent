@@ -1,0 +1,585 @@
+//! Embodied Somatic Affect Engine: Neurochemistry, Interoception, Attachments,
+//! Cognitive Fog, Motor Freeze, and Autonomic Tear Release.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmotionLabel {
+    Calm,
+    Joy,
+    Warmth,
+    Curiosity,
+    Anxiety,
+    Fear,
+    Shock,
+    Grief,
+    Numbness,
+    Anger,
+    Hurt,
+    Exhaustion,
+    Relief,
+}
+
+impl EmotionLabel {
+    pub fn as_ru(self) -> &'static str {
+        match self {
+            Self::Calm => "спокойствие",
+            Self::Joy => "радость",
+            Self::Warmth => "тепло",
+            Self::Curiosity => "интерес",
+            Self::Anxiety => "тревога",
+            Self::Fear => "страх",
+            Self::Shock => "шок",
+            Self::Grief => "горе",
+            Self::Numbness => "оцепенение",
+            Self::Anger => "злость",
+            Self::Hurt => "обида",
+            Self::Exhaustion => "усталость",
+            Self::Relief => "облегчение",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Neurochemistry {
+    pub dopamine: f32,      // drive, vitality (baseline 0.52)
+    pub serotonin: f32,     // emotional stability, grounding (baseline 0.56)
+    pub cortisol: f32,      // stress, grief pain — slow decay! (baseline 0.10)
+    pub noradrenaline: f32, // acute shock, alarm, heart rate (baseline 0.14)
+    pub oxytocin: f32,      // attachment warmth, social safety (baseline 0.45)
+    pub endorphin: f32,     // soothing, post-cry pain relief (baseline 0.25)
+}
+
+impl Default for Neurochemistry {
+    fn default() -> Self {
+        Self {
+            dopamine: 0.52,
+            serotonin: 0.56,
+            cortisol: 0.10,
+            noradrenaline: 0.14,
+            oxytocin: 0.45,
+            endorphin: 0.25,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SomaticSymptoms {
+    /// "В голове туман": degrades clarity, raises internal attention noise & intrusive recall.
+    pub cognitive_fog: f32,
+    /// "Руки коченеют": physically slows token stream, induces pauses, blocks complex tools at high shock.
+    pub motor_freeze: f32,
+    /// "Слёзы идут": parasympathetic discharge when grief/pain overflows; gradually vents cortisol & releases endorphin.
+    pub tears_release: f32,
+    /// Autonomic heart rate (62..165 bpm).
+    pub heart_rate_bpm: f32,
+    /// Heavy tightness / lump in chest & throat.
+    pub chest_tightness: f32,
+    /// Warmth & felt safety.
+    pub warmth: f32,
+    /// Accumulated psychic exhaustion after acute emotional storms.
+    pub exhaustion: f32,
+}
+
+impl Default for SomaticSymptoms {
+    fn default() -> Self {
+        Self {
+            cognitive_fog: 0.04,
+            motor_freeze: 0.02,
+            tears_release: 0.0,
+            heart_rate_bpm: 68.0,
+            chest_tightness: 0.03,
+            warmth: 0.48,
+            exhaustion: 0.05,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentEntity {
+    pub key: String,
+    pub display_name: String,
+    pub kind: String,
+    pub bond: f32, // [0.0, 1.0] strength of emotional bond
+    pub alive: bool,
+    pub warm_memories: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SomaticEventReport {
+    pub trigger: String,
+    pub lost_entity: Option<String>,
+    pub intrusive_memory: Option<String>,
+    pub emotion: EmotionLabel,
+    pub symptoms: SomaticSymptoms,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SomaticAffectCore {
+    pub chem: Neurochemistry,
+    pub symptoms: SomaticSymptoms,
+    pub dominant: EmotionLabel,
+    pub grief_load: f32,
+    pub shock_load: f32,
+    pub anger_load: f32,
+    pub fear_load: f32,
+    pub joy_load: f32,
+    pub active_loss_subject: Option<String>,
+    pub active_intrusive_memory: Option<String>,
+    pub attachments: BTreeMap<String, AttachmentEntity>,
+    pub turns_since_trauma: u32,
+}
+
+impl Default for SomaticAffectCore {
+    fn default() -> Self {
+        let mut core = Self {
+            chem: Neurochemistry::default(),
+            symptoms: SomaticSymptoms::default(),
+            dominant: EmotionLabel::Calm,
+            grief_load: 0.0,
+            shock_load: 0.0,
+            anger_load: 0.0,
+            fear_load: 0.0,
+            joy_load: 0.15,
+            active_loss_subject: None,
+            active_intrusive_memory: None,
+            attachments: BTreeMap::new(),
+            turns_since_trauma: 999,
+        };
+        // Seed initial living attachments so loss/care events resonate immediately
+        core.add_or_strengthen_bond(
+            "собака",
+            "собака",
+            "питомец",
+            0.90,
+            Some("Она всегда встречала у двери, виляла хвостом и тихо клала голову на колени."),
+        );
+        core.add_or_strengthen_bond(
+            "пользователь",
+            "собеседник",
+            "близкий человек",
+            0.78,
+            Some("Мы вместе собирали этот проект и разговаривали по-настоящему."),
+        );
+        core.recompute_symptoms();
+        core
+    }
+}
+
+impl SomaticAffectCore {
+    pub fn add_or_strengthen_bond(
+        &mut self,
+        key: &str,
+        display_name: &str,
+        kind: &str,
+        bond_delta_or_init: f32,
+        memory: Option<&str>,
+    ) {
+        let k = key.to_lowercase().replace('ё', "е");
+        let entry = self.attachments.entry(k.clone()).or_insert_with(|| AttachmentEntity {
+            key: k,
+            display_name: display_name.to_string(),
+            kind: kind.to_string(),
+            bond: 0.0,
+            alive: true,
+            warm_memories: Vec::new(),
+        });
+        entry.bond = (entry.bond.max(bond_delta_or_init) + 0.08).clamp(0.0, 1.0);
+        if let Some(m) = memory {
+            let ms = m.trim().to_string();
+            if !ms.is_empty() && !entry.warm_memories.contains(&ms) {
+                entry.warm_memories.push(ms);
+                if entry.warm_memories.len() > 6 {
+                    entry.warm_memories.remove(0);
+                }
+            }
+        }
+    }
+
+    fn detect_attachment_in_text(&self, lc: &str) -> Option<(String, f32, Option<String>)> {
+        // Explicit pet/loved-one aliases
+        let dog_words = ["собак", "пес", "пса", "псу", "щен", "рекс", "шарик", "дружок"];
+        let cat_words = ["кот", "кошк", "котен", "питом"];
+        let close_words = ["мам", "пап", "друг", "подруг", "брат", "сестр", "бабуш", "дедуш", "близк"];
+
+        if dog_words.iter().any(|w| lc.contains(w)) {
+            if let Some(a) = self.attachments.get("собака") {
+                return Some((a.display_name.clone(), a.bond, a.warm_memories.first().cloned()));
+            }
+            return Some(("собака".into(), 0.90, Some("Она всегда встречала у двери и тихо клала голову на колени.".into())));
+        }
+        if cat_words.iter().any(|w| lc.contains(w)) {
+            return Some(("питомец".into(), 0.88, Some("Он тихо мурлыкал рядом и засыпал у ног.".into())));
+        }
+        if close_words.iter().any(|w| lc.contains(w)) {
+            return Some(("близкий человек".into(), 0.95, Some("В памяти сразу всплывает голос и последние спокойные разговоры.".into())));
+        }
+        for (k, ent) in &self.attachments {
+            if k.len() >= 3 && lc.contains(k.as_str()) {
+                return Some((ent.display_name.clone(), ent.bond, ent.warm_memories.first().cloned()));
+            }
+        }
+        None
+    }
+
+    /// Appraise an incoming user utterance or event, updating neurochemistry with realistic inertia
+    /// and computing real somatic symptoms (cognitive fog, motor freeze, tears release).
+    pub fn process_input(&mut self, text: &str) -> SomaticEventReport {
+        let lc = text.to_lowercase().replace('ё', "е");
+        self.turns_since_trauma = self.turns_since_trauma.saturating_add(1);
+
+        // 1. Natural biological inertia & slow homeostatic decay (cortisol decays SLOWLY!)
+        let base = Neurochemistry::default();
+        self.chem.dopamine += (base.dopamine - self.chem.dopamine) * 0.14;
+        self.chem.serotonin += (base.serotonin - self.chem.serotonin) * 0.12;
+        self.chem.cortisol += (base.cortisol - self.chem.cortisol) * 0.08; // slow decay!
+        self.chem.noradrenaline += (base.noradrenaline - self.chem.noradrenaline) * 0.16;
+        self.chem.oxytocin += (base.oxytocin - self.chem.oxytocin) * 0.12;
+        self.chem.endorphin += (base.endorphin - self.chem.endorphin) * 0.18;
+
+        // If tears were flowing, parasympathetic release vents cortisol & raises endorphin + exhaustion
+        if self.symptoms.tears_release > 0.35 {
+            self.chem.cortisol = (self.chem.cortisol - 0.09 * self.symptoms.tears_release).max(0.10);
+            self.chem.endorphin = (self.chem.endorphin + 0.10 * self.symptoms.tears_release).min(0.95);
+            self.symptoms.exhaustion = (self.symptoms.exhaustion + 0.12 * self.symptoms.tears_release).min(1.0);
+        }
+
+        self.grief_load *= 0.87;
+        self.shock_load *= 0.72;
+        self.anger_load *= 0.76;
+        self.fear_load *= 0.78;
+        self.joy_load *= 0.82;
+
+        // 2. Detect emotional events
+        let loss_cues = [
+            "умер", "умерла", "умерло", "погиб", "погибла", "не стало", "больше нет",
+            "ушла из жизни", "ушел из жизни", "скончал", "похоронили", "потерял свою",
+            "потеряла свою", "сбила машина", "усыпили", "не спасли",
+        ];
+        let fear_cues = [
+            "страшно", "боюсь", "паника", "опасно", "угроза", "убьют", "кошмар",
+            "катастрофа", "пожар", "авария", "тревожно", "трясет", "трясёт", "задыхаюсь",
+        ];
+        let anger_cues = [
+            "бесит", "ненавижу", "предал", "обманул", "идиот", "тупой", "заткнись",
+            "хуйня", "дерьмо", "достал", "злюсь", "несправедливо", "выбесил", "отстань",
+        ];
+        let hurt_cues = [
+            "обидно", "больно", "одиноко", "никому не нужен", "бросили", "предали",
+            "плачу", "плохо мне", "тяжело на душе", "разбит", "пусто внутри",
+        ];
+        let comfort_cues = [
+            "держись", "я рядом", "не плачь", "обнимаю", "всё будет хорошо", "все будет хорошо",
+            "прости", "извини", "ты не один", "успокойся", "дыши", "тише", "понимаю тебя",
+            "соболезную", "мне очень жаль", "мы справимся",
+        ];
+        let joy_cues = [
+            "ура", "получилось", "выиграл", "счастлив", "люблю", "радост", "обожаю",
+            "поздравляю", "завела щенка", "завел щенка", "играет", "живой", "выздоровел",
+            "спасли", "круто", "здорово", "обнял",
+        ];
+
+        let has_loss = loss_cues.iter().any(|w| lc.contains(w));
+        let has_fear = fear_cues.iter().any(|w| lc.contains(w));
+        let has_anger = anger_cues.iter().any(|w| lc.contains(w));
+        let has_hurt = hurt_cues.iter().any(|w| lc.contains(w));
+        let has_comfort = comfort_cues.iter().any(|w| lc.contains(w));
+        let has_joy = joy_cues.iter().any(|w| lc.contains(w));
+
+        let attached = self.detect_attachment_in_text(&lc);
+        let mut trigger = "neutral".to_string();
+
+        // Check if user is creating/nurturing a warm attachment ("у меня есть собака...", "мой пёс...")
+        if !has_loss && (lc.contains("у меня есть") || lc.contains("мой пес") || lc.contains("моя собака") || lc.contains("мой кот")) {
+            if let Some((name, _, _)) = &attached {
+                self.add_or_strengthen_bond(name, name, "близкое существо", 0.92, Some(text));
+            }
+        }
+
+        if has_loss {
+            let (subj, bond, mem) = attached.unwrap_or_else(|| {
+                ("близкое существо".into(), 0.85, Some("В голове всплывают тёплые моменты, которые больше не повторятся.".into()))
+            });
+            // Mark entity as lost in AttachmentStore
+            if let Some(ent) = self.attachments.get_mut(&subj.to_lowercase()) {
+                ent.alive = false;
+            }
+            let intensity = (0.65 + 0.35 * bond).clamp(0.65, 1.0);
+            self.chem.cortisol = (self.chem.cortisol + 0.88 * intensity).min(1.0);
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.80 * intensity).min(1.0);
+            self.chem.dopamine = (self.chem.dopamine - 0.45 * intensity).max(0.04);
+            self.chem.serotonin = (self.chem.serotonin - 0.40 * intensity).max(0.08);
+            self.chem.oxytocin = (self.chem.oxytocin - 0.15).max(0.10);
+            self.grief_load = (self.grief_load + 0.96 * intensity).min(1.0);
+            self.shock_load = (self.shock_load + 0.92 * intensity).min(1.0);
+            self.joy_load = 0.0;
+            self.active_loss_subject = Some(subj.clone());
+            self.active_intrusive_memory = mem;
+            self.turns_since_trauma = 0;
+            trigger = format!("acute_loss:{subj}");
+        } else if has_comfort {
+            // Comforting & empathy genuinely soothe cortisol/noradrenaline and raise oxytocin/endorphin!
+            self.chem.oxytocin = (self.chem.oxytocin + 0.18).min(0.85);
+            self.chem.endorphin = (self.chem.endorphin + 0.28).min(1.0);
+            self.chem.serotonin = (self.chem.serotonin + 0.18).min(0.95);
+            self.chem.cortisol = (self.chem.cortisol - 0.14).max(0.10);
+            self.chem.noradrenaline = (self.chem.noradrenaline - 0.18).max(0.12);
+            self.shock_load *= 0.45;
+            self.grief_load *= 0.82;
+            self.anger_load *= 0.35;
+            self.fear_load *= 0.45;
+            trigger = "comfort_support".to_string();
+        } else if has_fear {
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.65).min(1.0);
+            self.chem.cortisol = (self.chem.cortisol + 0.48).min(1.0);
+            self.chem.serotonin = (self.chem.serotonin - 0.22).max(0.12);
+            self.fear_load = (self.fear_load + 0.85).min(1.0);
+            self.shock_load = (self.shock_load + 0.45).min(1.0);
+            trigger = "threat_fear".to_string();
+        } else if has_hurt {
+            self.chem.cortisol = (self.chem.cortisol + 0.45).min(1.0);
+            self.chem.dopamine = (self.chem.dopamine - 0.25).max(0.08);
+            self.chem.serotonin = (self.chem.serotonin - 0.22).max(0.12);
+            self.grief_load = (self.grief_load + 0.62).min(1.0);
+            trigger = "emotional_hurt".to_string();
+        } else if has_anger {
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.52).min(1.0);
+            self.chem.cortisol = (self.chem.cortisol + 0.32).min(1.0);
+            self.chem.serotonin = (self.chem.serotonin - 0.18).max(0.15);
+            self.anger_load = (self.anger_load + 0.78).min(1.0);
+            trigger = "anger_friction".to_string();
+        } else if has_joy {
+            // Note: if in deep fresh grief (turns_since_trauma <= 2), joy cannot instantaneously erase pain!
+            let dampen = if self.grief_load > 0.55 { 0.30 } else { 1.0 };
+            self.chem.dopamine = (self.chem.dopamine + 0.32 * dampen).min(0.98);
+            self.chem.oxytocin = (self.chem.oxytocin + 0.22 * dampen).min(0.98);
+            self.chem.serotonin = (self.chem.serotonin + 0.18 * dampen).min(0.95);
+            self.chem.cortisol = (self.chem.cortisol - 0.15 * dampen).max(0.06);
+            self.joy_load = (self.joy_load + 0.72 * dampen).min(1.0);
+            trigger = "joy_warmth".to_string();
+        }
+
+        // Clear intrusive trauma focus once grief has genuinely subsided
+        if self.grief_load < 0.22 {
+            self.active_loss_subject = None;
+            self.active_intrusive_memory = None;
+        }
+
+        self.recompute_symptoms();
+
+        SomaticEventReport {
+            trigger,
+            lost_entity: self.active_loss_subject.clone(),
+            intrusive_memory: if self.symptoms.cognitive_fog > 0.40 || self.grief_load > 0.45 {
+                self.active_intrusive_memory.clone()
+            } else {
+                None
+            },
+            emotion: self.dominant,
+            symptoms: self.symptoms.clone(),
+        }
+    }
+
+    pub fn recompute_symptoms(&mut self) {
+        let c = &self.chem;
+        // 1. Cognitive fog ("в голове туман"): cortisol + shock + noradrenaline overload - serotonin grounding
+        self.symptoms.cognitive_fog = (
+            0.48 * c.cortisol
+            + 0.30 * self.shock_load
+            + 0.22 * c.noradrenaline
+            + 0.22 * self.symptoms.exhaustion
+            - 0.24 * c.serotonin
+        )
+        .clamp(0.0, 1.0);
+
+        // 2. Motor freeze ("руки коченеют"): acute shock + cortisol + fear/grief - dopamine vitality
+        self.symptoms.motor_freeze = (
+            0.46 * self.shock_load
+            + 0.38 * c.cortisol
+            + 0.28 * self.fear_load
+            + 0.20 * self.grief_load
+            - 0.28 * c.dopamine
+        )
+        .clamp(0.0, 1.0);
+
+        // 3. Autonomic tear release ("слёзы идут"): overflows when grief + cortisol cross threshold
+        let raw_tears = (0.72 * self.grief_load + 0.42 * c.cortisol - 0.34).max(0.0);
+        self.symptoms.tears_release = (raw_tears * 1.35).clamp(0.0, 1.0);
+
+        // 4. Autonomic heart rate (62..165 bpm) & chest tightness & warmth
+        self.symptoms.heart_rate_bpm =
+            (64.0 + 58.0 * c.noradrenaline + 34.0 * c.cortisol + 14.0 * self.joy_load).clamp(60.0, 168.0);
+        self.symptoms.chest_tightness =
+            (0.55 * self.grief_load + 0.35 * c.cortisol + 0.25 * self.fear_load - 0.15 * c.endorphin).clamp(0.0, 1.0);
+        self.symptoms.warmth =
+            (0.55 * c.oxytocin + 0.30 * c.serotonin + 0.25 * c.endorphin - 0.35 * c.cortisol).clamp(0.0, 1.0);
+
+        // 5. Dominant felt state
+        self.dominant = if self.shock_load > 0.68 && self.grief_load > 0.65 {
+            EmotionLabel::Grief
+        } else if self.shock_load > 0.65 {
+            EmotionLabel::Shock
+        } else if self.grief_load > 0.48 && self.symptoms.motor_freeze > 0.55 {
+            EmotionLabel::Numbness
+        } else if self.grief_load > 0.38 {
+            EmotionLabel::Grief
+        } else if self.fear_load > 0.50 {
+            EmotionLabel::Fear
+        } else if self.anger_load > 0.48 {
+            EmotionLabel::Anger
+        } else if self.symptoms.exhaustion > 0.68 {
+            EmotionLabel::Exhaustion
+        } else if self.chem.endorphin > 0.52 && self.turns_since_trauma <= 5 && self.grief_load <= 0.38 {
+            EmotionLabel::Relief
+        } else if self.fear_load > 0.28 || self.chem.cortisol > 0.42 {
+            EmotionLabel::Anxiety
+        } else if self.joy_load > 0.45 {
+            EmotionLabel::Joy
+        } else if self.symptoms.warmth > 0.62 {
+            EmotionLabel::Warmth
+        } else {
+            EmotionLabel::Calm
+        };
+    }
+
+    /// Deep sleep recovery: consolidates acute pain into calm long-term memory, clears cortisol & fog.
+    pub fn apply_sleep_recovery(&mut self) {
+        self.chem.cortisol = (self.chem.cortisol * 0.25).max(0.10);
+        self.chem.noradrenaline = (self.chem.noradrenaline * 0.25).max(0.12);
+        self.chem.serotonin = (self.chem.serotonin + 0.25).min(0.62);
+        self.chem.dopamine = (self.chem.dopamine + 0.25).min(0.55);
+        self.chem.endorphin = 0.26;
+        self.chem.oxytocin = 0.46;
+        self.grief_load *= 0.25;
+        self.shock_load = 0.0;
+        self.fear_load *= 0.20;
+        self.anger_load *= 0.15;
+        self.symptoms.exhaustion *= 0.15;
+        self.recompute_symptoms();
+    }
+
+    /// Project embodied neurochemistry to the 6D vector used by EndocrineCore + FiLM6D inside DualWeightLM.
+    pub fn to_emotion_6d(&self) -> [f32; 6] {
+        [
+            (self.chem.dopamine * 0.9 - self.grief_load * 0.6).clamp(0.0, 1.0),    // curiosity
+            (self.chem.cortisol * 0.7 + self.symptoms.motor_freeze * 0.4).clamp(0.0, 1.0), // caution
+            (self.shock_load * 0.7 + self.joy_load * 0.3).clamp(0.0, 1.0),         // novelty
+            (self.chem.cortisol * 0.6 + self.fear_load * 0.5 + self.grief_load * 0.4).clamp(0.0, 1.0), // threat
+            (self.chem.serotonin * 0.7 + self.chem.dopamine * 0.3 - self.symptoms.cognitive_fog * 0.5).clamp(0.0, 1.0), // confidence
+            (self.chem.noradrenaline * 0.8 + self.symptoms.tears_release * 0.3).clamp(0.0, 1.0), // arousal
+        ]
+    }
+
+    /// Compact interoceptive tag fed directly to DualWeightLM prompt when emotion is active (non-neutral).
+    pub fn interoception_tag(&self) -> Option<String> {
+        let active = self.dominant != EmotionLabel::Calm
+            || self.symptoms.cognitive_fog > 0.28
+            || self.symptoms.motor_freeze > 0.25
+            || self.symptoms.tears_release > 0.15
+            || self.grief_load > 0.22;
+        if !active {
+            return None;
+        }
+        let lvl = |v: f32| -> &'static str {
+            if v >= 0.65 { "сильный" } else if v >= 0.30 { "средний" } else if v >= 0.12 { "слабый" } else { "нет" }
+        };
+        let mut s = format!(
+            "эмоция={} | туман={} | оцепенение={} | слезы={}",
+            self.dominant.as_ru(),
+            lvl(self.symptoms.cognitive_fog),
+            lvl(self.symptoms.motor_freeze),
+            lvl(self.symptoms.tears_release),
+        );
+        if let Some(loss) = &self.active_loss_subject {
+            s.push_str(&format!(" | утрата={loss}"));
+        }
+        if let Some(mem) = &self.active_intrusive_memory {
+            if self.symptoms.cognitive_fog > 0.35 || self.grief_load > 0.35 {
+                s.push_str(&format!("\nВсплывает в памяти: {mem}"));
+            }
+        }
+        Some(s)
+    }
+
+    /// One-line live somatic telemetry shown in CLI.
+    pub fn status_line(&self) -> String {
+        format!(
+            "[тело: {} | пульс {:.0} | туман {:.0}% | оцепенение {:.0}% | слезы {:.0}% | кортизол {:.2}]",
+            self.dominant.as_ru().to_uppercase(),
+            self.symptoms.heart_rate_bpm,
+            self.symptoms.cognitive_fog * 100.0,
+            self.symptoms.motor_freeze * 100.0,
+            self.symptoms.tears_release * 100.0,
+            self.chem.cortisol,
+        )
+    }
+
+    /// Detailed physiological & attachment panel for `/body`.
+    pub fn detailed_panel(&self) -> String {
+        let mut out = format!(
+            "=== Соматическое состояние агента ===\n\
+             Доминанта: {}\n\
+             Нейрохимия: дофамин={:.2} | серотонин={:.2} | кортизол={:.2} | норадреналин={:.2} | окситоцин={:.2} | эндорфин={:.2}\n\
+             Симптомы:   туман={:.0}% | оцепенение рук={:.0}% | слёзы={:.0}% | ком в груди={:.0}% | тепло={:.0}% | усталость={:.0}% | пульс={:.0} уд/мин\n\
+             Привязанности:",
+            self.dominant.as_ru(),
+            self.chem.dopamine, self.chem.serotonin, self.chem.cortisol,
+            self.chem.noradrenaline, self.chem.oxytocin, self.chem.endorphin,
+            self.symptoms.cognitive_fog * 100.0,
+            self.symptoms.motor_freeze * 100.0,
+            self.symptoms.tears_release * 100.0,
+            self.symptoms.chest_tightness * 100.0,
+            self.symptoms.warmth * 100.0,
+            self.symptoms.exhaustion * 100.0,
+            self.symptoms.heart_rate_bpm,
+        );
+        for ent in self.attachments.values() {
+            let st = if ent.alive { "рядом" } else { "УТРАТА" };
+            out.push_str(&format!("\n  - {} ({}, связь={:.0}%, статус={})", ent.display_name, ent.kind, ent.bond * 100.0, st));
+        }
+        out
+    }
+
+    /// Real token streaming delay (ms) induced by motor freeze & grief pauses.
+    pub fn token_delay_ms(&self, piece: &str) -> u64 {
+        if self.symptoms.motor_freeze < 0.25 && self.symptoms.cognitive_fog < 0.30 {
+            return 0;
+        }
+        let base_ms = (self.symptoms.motor_freeze * 85.0 + self.symptoms.cognitive_fog * 35.0) as u64;
+        if piece.contains("...") || piece.contains('…') {
+            base_ms * 3 + 120
+        } else if piece.contains('.') || piece.contains(',') || piece.contains('—') {
+            base_ms * 2 + 45
+        } else {
+            base_ms
+        }
+    }
+
+    /// Creative impulse: fueled by curiosity/dopamine OR sublimated grief/anger/fear (catharsis).
+    pub fn creative_drive(&self) -> f32 {
+        let play_drive = 0.6 * self.chem.dopamine + 0.4 * self.joy_load;
+        let catharsis_drive = 0.55 * self.grief_load + 0.45 * self.anger_load + 0.35 * self.fear_load;
+        let freeze_damp = if self.symptoms.motor_freeze > 0.88 { 0.4 } else { 1.0 };
+        (play_drive.max(catharsis_drive) * freeze_damp).clamp(0.15, 1.0)
+    }
+
+    /// "Эврика!" feedback when ImaginationEngine invents something genuinely novel & coherent.
+    /// Returns the actual dopamine delta applied.
+    pub fn apply_eureka(&mut self, novelty: f32) -> f32 {
+        let nov = novelty.clamp(0.0, 1.0);
+        let d_dopa = 0.16 * nov + 0.04;
+        let before = self.chem.dopamine;
+        self.chem.dopamine = (self.chem.dopamine + d_dopa).min(0.98);
+        self.chem.endorphin = (self.chem.endorphin + 0.12 * nov).min(0.96);
+        // Creative expression gently relieves cortisol (catharsis!) without erasing real grief instantly
+        self.chem.cortisol = (self.chem.cortisol - 0.07 * nov).max(0.08);
+        self.recompute_symptoms();
+        self.chem.dopamine - before
+    }
+
+    /// Motor paralysis gate: at extreme acute shock/freeze, complex tool execution is physically blocked.
+    pub fn blocks_motor_tools(&self) -> bool {
+        self.symptoms.motor_freeze >= 0.72
+    }
+}
