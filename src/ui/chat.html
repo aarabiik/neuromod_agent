@@ -126,9 +126,10 @@
         <div class="bar-head"><span>Слёзы</span><span id="stTearsTxt">0%</span></div>
         <div class="bar"><div id="stTearsBar" style="width:0%;background:#60a5fa"></div></div>
       </div>
+      <div style="margin-top:2px;padding-top:7px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);line-height:1.4" id="bodyLine">—</div>
       <div class="thought-box visible" id="thoughtBox">
-        <div class="thought-src" id="thoughtSrc">Кора • тишина</div>
-        <div id="thoughtTxt" style="color:#8b8b8b">Ждёт первой вспышки в спайках…</div>
+        <div class="thought-src" id="thoughtSrc">Поток мыслей</div>
+        <div id="thoughtTxt" style="color:#8b8b8b">Тишина…</div>
       </div>
     </div>
 
@@ -273,14 +274,15 @@ function updateStatusUI(st) {
   const ws = (st.brain && Array.isArray(st.brain.workspace) && st.brain.workspace.length > 0)
     ? st.brain.workspace.slice(0, 3).join(' · ')
     : '';
+  if (st.sensorium && st.sensorium.body_line) {
+    $('bodyLine').textContent = st.sensorium.body_line;
+  }
   if (s.thought && s.thought.trim().length > 0) {
-    $('thoughtSrc').textContent = s.thought_source === 'вспышка'
-      ? (ws ? `Вспышка в коре · ${ws}` : 'Вспышка в коре')
-      : 'В мыслях';
+    $('thoughtSrc').textContent = s.thought_source === 'поток' ? 'Поток мыслей' : 'В мыслях';
     $('thoughtTxt').style.color = '#c7c7c7';
     $('thoughtTxt').textContent = s.thought;
   } else if (ws) {
-    $('thoughtSrc').textContent = `Активность коры (${Math.round((st.brain.firing_hz || 0) * 10) / 10} Гц)`;
+    $('thoughtSrc').textContent = `Кора (${Math.round((st.brain.firing_hz || 0) * 10) / 10} Гц)`;
     $('thoughtTxt').style.color = '#8b8b8b';
     $('thoughtTxt').textContent = ws;
   }
@@ -398,6 +400,32 @@ $('shutdownBtn').addEventListener('click', async () => {
   fillAiMessage(aiEl, { reply: 'Сервер выключен, память сохранена, видеокарта освобождена.' });
   sendBtn.disabled = true;
 });
+
+// Tactile presence & keystroke rhythm sensor (sends ONLY rhythm/presence, NEVER unsent text!)
+let keyCount = 0, bsCount = 0, lastSenseMs = 0, senseTimer = null;
+function sendSense(present, typing) {
+  if (!serverAlive) return;
+  const now = Date.now();
+  const dt = Math.max(0.4, (now - (lastSenseMs || now - 1000)) / 1000);
+  const cps = typing ? Math.min(20, keyCount / dt) : 0;
+  const bs = bsCount;
+  keyCount = 0; bsCount = 0; lastSenseMs = now;
+  fetch('/api/sense', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ present, typing, cps, backspaces: bs })
+  }).catch(() => {});
+}
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Backspace' || e.key === 'Delete') bsCount++;
+  else if (e.key.length === 1) keyCount++;
+  const now = Date.now();
+  if (now - lastSenseMs > 1100) sendSense(!document.hidden, true);
+  clearTimeout(senseTimer);
+  senseTimer = setTimeout(() => sendSense(!document.hidden, false), 2600);
+});
+document.addEventListener('visibilitychange', () => sendSense(!document.hidden, false));
+window.addEventListener('focus', () => sendSense(true, false));
 
 connectLiveVitals();
 restoreHistory();

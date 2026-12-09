@@ -3,6 +3,7 @@ pub mod amygdala;
 pub mod brain_bridge;
 pub mod endocrine;
 pub mod rust_brain;
+pub mod sensorium;
 pub mod somatic;
 
 pub use affective_memory::{AffectiveMemory, Episode, MemoryStats};
@@ -10,4 +11,5 @@ pub use amygdala::{AmygdalaReadout, ExperientialAmygdala, LogprobAccumulator, Ne
 pub use brain_bridge::{BrainBridge, KBHit};
 pub use endocrine::{EndocrineCore, SamplingParams};
 pub use rust_brain::RustBrain;
+pub use sensorium::{EmbodiedSensorium, HardwareBodySense, TactilePresenceSense};
 pub use somatic::{AttachmentEntity, EmotionLabel, Neurochemistry, SomaticAffectCore, SomaticEventReport, SomaticSymptoms};

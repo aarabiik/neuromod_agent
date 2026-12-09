@@ -1,13 +1,15 @@
-//! Continuous Human Brain Loop (`LivingMind` over `HumanBrainCore`):
-//! - ZERO wall-clock thought timers (`if idle >= 55s` is GONE forever!).
-//! - Runs a continuous 10 Hz (`dt = 0.1s`) closed-loop simulation of:
-//!   `SpikingCortex` (LIF + STDP) <-> `Thalamus/GlobalWorkspace` (3..7 slots) <-> `Hippocampus` <-> `Hypothalamus` (`SomaticAffectCore`).
-//! - Broca's area (`Qwen4` via raw `/completion`, ZERO user question!) wakes via `Condvar` ONLY when
-//!   cortical spikes physically cross the Thalamic Global Ignition threshold — and feeds its continuation
-//!   BACK as spikes + STDP into `SpikingCortex`!
+//! Continuous Human Brain Loop (`LivingMind` over `HumanBrainCore` + `EmbodiedSensorium`):
+//! - Anchored to `BRAIN_PRINCIPLES.md`: ZERO timers, ZERO trigger lists, ZERO 2-word random stamps!
+//! - Thread 1 (`human-brain-10hz`): continuous 10 Hz LIF SpikingCortex + STDP + Wilson-Cowan GABA E/I +
+//!   10 Hz Autonomic Body (RSA breathing pulse, 20 feelings, dopaminergic boredom/habituation, circadian melatonin).
+//! - Thread 2 (`sensorium-3s`): real physical hardware & clock polling (GTX 1060 °C/load, Win32 RAM, LocalTime)
+//!   without ever blocking the 10 Hz neural loop.
+//! - Thread 3 (`pfc-stream-worker`): sleeps passively on `Condvar` — wakes ONLY on real Thalamic Global Ignition,
+//!   continues the coherent Prefrontal Stream of Thought (with last 4 thoughts + live `EmbodiedSensorium` self-sense),
+//!   filters noise via `PFC Reality Monitor` (`logprobs`), and feeds accepted thoughts back into STDP synapses.
 
 use crate::brain_arch::{GlobalIgnitionEvent, HumanBrainCore};
-use crate::memory::{BrainBridge, SomaticAffectCore};
+use crate::memory::{BrainBridge, EmbodiedSensorium, SomaticAffectCore};
 use crate::qwen_bridge::{LivedTurnOutcome, QwenBridge};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,7 +38,7 @@ pub struct ChatTurnRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InnerThoughtRecord {
     pub ts: u64,
-    pub source: String, // "диалог" | "вспышка"
+    pub source: String, // "диалог" | "поток"
     pub thought: String,
     pub emotion: String,
     pub heart_rate: f32,
@@ -58,6 +60,8 @@ pub struct PersistedLivingState {
     #[serde(default)]
     pub brain_core: HumanBrainCore,
     #[serde(default)]
+    pub sensorium: EmbodiedSensorium,
+    #[serde(default)]
     pub chat_log: Vec<ChatTurnRecord>,
     #[serde(default)]
     pub episodes: Vec<LivedEpisode>,
@@ -70,6 +74,7 @@ impl Default for PersistedLivingState {
         Self {
             somatic: SomaticAffectCore::new_tabula_rasa(),
             brain_core: HumanBrainCore::default(),
+            sensorium: EmbodiedSensorium::default(),
             chat_log: Vec::new(),
             episodes: Vec::new(),
             inner_stream: Vec::new(),
@@ -91,7 +96,7 @@ pub struct LivingMind {
 
 impl LivingMind {
     /// Load persisted lived state + cortical STDP synapses from `<state_dir>/living_state.json`,
-    /// or start completely tabula rasa (ZERO fake pre-seeded pets!).
+    /// or start completely tabula rasa with sparse real DMN hubs from `RustBrain` (ZERO fake pets!).
     pub fn open(
         state_dir: &Path,
         brain: Arc<Mutex<BrainBridge>>,
@@ -116,15 +121,17 @@ impl LivingMind {
         }
         if persisted.brain_core.assemblies.is_empty() {
             if let Ok(b) = brain.lock() {
-                let seeded = persisted.brain_core.bootstrap_from_rust_brain(&b, 48);
+                let seeded = persisted.brain_core.bootstrap_from_rust_brain(&b, 28);
                 if seeded > 0 {
                     println!(
-                        "[HumanBrainCore] Bootstrapped basal DMN from RustBrain: {seeded} assemblies, {} cortical synapses.",
+                        "[HumanBrainCore] Bootstrapped sparse basal DMN from RustBrain: {seeded} assemblies, {} cortical synapses.",
                         persisted.brain_core.synapse_count()
                     );
                 }
             }
         }
+        persisted.sensorium.hardware.poll_real_sensors();
+        persisted.somatic.melatonin_level = persisted.sensorium.hardware.melatonin;
         persisted.somatic.recompute_symptoms();
 
         Arc::new(Self {
@@ -155,7 +162,31 @@ impl LivingMind {
     }
 
     pub fn touch_user_activity(&self) {
-        // Sensory arrival wakes attention cleanly without any wall-clock timers
+        if let Ok(mut st) = self.state.lock() {
+            st.sensorium.tactile.on_touch_event(true, false, 0.0, 0);
+        }
+    }
+
+    /// Receive real-time keyboard rhythm / window presence sensation from the browser (never unsent text!).
+    pub fn on_tactile_sense(&self, present: bool, typing: bool, cps: f32, backspaces: u32) {
+        if let Ok(mut st) = self.state.lock() {
+            st.sensorium.tactile.on_touch_event(present, typing, cps, backspaces);
+            if typing {
+                // Feeling the human actively typing wakes prefrontal attention & softens boredom
+                st.somatic.boredom_load *= 0.80;
+                st.somatic.loneliness_load *= 0.70;
+            }
+        }
+    }
+
+    /// Current full interoceptive & proprioceptive self-perception string for Broca/PFC awareness.
+    pub fn felt_body_string(&self) -> String {
+        let st = self.state.lock().unwrap();
+        st.sensorium.felt_self_summary(
+            &st.somatic,
+            st.brain_core.last_firing_rate_hz,
+            st.brain_core.gaba_inhibition,
+        )
     }
 
     pub fn request_shutdown(&self) {
@@ -167,13 +198,15 @@ impl LivingMind {
         }
     }
 
-    /// Snapshot live vitals JSON for `/api/status` and 1 Hz `/api/vitals-stream`.
     pub fn vitals_json(&self) -> Value {
         let (kb_docs, kb_synapses) = self.brain.lock().map(|b| b.stats()).unwrap_or((0, 0));
         let st = self.state.lock().unwrap();
         let s = &st.somatic;
         let bc = &st.brain_core;
+        let hw = &st.sensorium.hardware;
+        let tc = &st.sensorium.tactile;
         let ws_labels: Vec<&str> = bc.workspace.iter().take(4).map(|w| w.label.as_str()).collect();
+        let body_line = st.sensorium.compact_body_line(s);
         json!({
             "engine": self.engine_name,
             "kb_docs": kb_docs,
@@ -191,15 +224,29 @@ impl LivingMind {
                 "dopamine": s.chem.dopamine,
                 "noradrenaline": s.chem.noradrenaline,
                 "oxytocin": s.chem.oxytocin,
+                "boredom": s.boredom_load,
+                "loneliness": s.loneliness_load,
+                "melatonin": s.melatonin_level,
                 "entropy": s.last_neural_entropy,
                 "surprisal": s.last_neural_surprisal,
                 "thought": s.current_thought,
                 "thought_source": s.current_thought_source,
             },
+            "sensorium": {
+                "body_line": body_line,
+                "gpu_temp_c": hw.gpu_temp_c,
+                "gpu_util_pct": hw.gpu_util_pct,
+                "ram_used_pct": hw.ram_used_pct,
+                "local_time": format!("{:02}:{:02}", hw.local_hour, hw.local_minute),
+                "day_period": hw.day_period_ru(),
+                "contact": tc.contact_label_ru(),
+                "typing_active": tc.typing_active,
+            },
             "brain": {
                 "assemblies": bc.assemblies.len(),
                 "cortical_synapses": bc.synapse_count(),
                 "firing_hz": bc.last_firing_rate_hz,
+                "gaba": bc.gaba_inhibition,
                 "total_spikes": bc.total_spikes,
                 "total_ignitions": bc.total_ignitions,
                 "stdp_updates": bc.total_stdp_updates,
@@ -211,7 +258,6 @@ impl LivingMind {
         })
     }
 
-    /// Detailed anatomical brain state for `GET /api/brain`.
     pub fn brain_telemetry_json(&self) -> Value {
         let st = self.state.lock().unwrap();
         let bc = &st.brain_core;
@@ -239,6 +285,7 @@ impl LivingMind {
             "assemblies_count": bc.assemblies.len(),
             "cortical_synapses": bc.synapse_count(),
             "firing_hz": bc.last_firing_rate_hz,
+            "gaba_inhibition": bc.gaba_inhibition,
             "total_spikes": bc.total_spikes,
             "total_ignitions": bc.total_ignitions,
             "total_stdp_updates": bc.total_stdp_updates,
@@ -247,6 +294,7 @@ impl LivingMind {
             "prediction_error": bc.last_prediction_error,
             "workspace": bc.workspace,
             "top_depolarized": top_assemblies,
+            "sensorium": st.sensorium,
         })
     }
 
@@ -275,24 +323,17 @@ impl LivingMind {
         self.save_state();
     }
 
-    /// Encode sensory user input into `HumanBrainCore` (`Hippocampus` + `SpikingCortex`) BEFORE Broca speaks!
     pub fn sense_user_input(&self, user_msg: &str) {
-        let pred_err = {
-            let brain_guard = self.brain.lock().unwrap();
-            let mut st = self.state.lock().unwrap();
-            let (pe, _) = st.brain_core.receive_sensory_input(user_msg, &brain_guard, 0.0, 0.0);
-            // Hippocampal prediction error gently nudges alertness (LC noradrenaline) immediately
-            if pe > 0.45 {
-                st.somatic.chem.noradrenaline = (st.somatic.chem.noradrenaline + 0.08 * (pe - 0.45)).min(0.95);
-                st.somatic.recompute_symptoms();
-            }
-            pe
-        };
-        let _ = pred_err;
+        let brain_guard = self.brain.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
+        st.sensorium.tactile.on_touch_event(true, false, 0.0, 0);
+        let (pe, _) = st.brain_core.receive_sensory_input(user_msg, &brain_guard, 0.0, 0.0);
+        if pe > 0.45 {
+            st.somatic.chem.noradrenaline = (st.somatic.chem.noradrenaline + 0.08 * (pe - 0.45)).min(0.95);
+            st.somatic.recompute_symptoms();
+        }
     }
 
-    /// Commit a real lived dialogue turn into Hypothalamus, SpikingCortex (STDP + valence/rupture),
-    /// persistent episodes, and `RustBrain`.
     pub fn commit_lived_turn(&self, user_msg: &str, out: &LivedTurnOutcome, is_creative: bool) {
         let now = now_epoch_secs();
         let thought = if !out.inner_thought.is_empty() {
@@ -326,11 +367,9 @@ impl LivingMind {
                 let _ = st.somatic.apply_eureka(0.55);
             }
 
-            // Wire lived experience & affective charge directly into SpikingCortex assemblies & STDP synapses!
             let dopa = st.somatic.chem.dopamine;
             let _ = st.brain_core.receive_sensory_input(user_msg, &brain_guard, valence, rupture);
             st.brain_core.reinject_thought_feedback(&thought, valence, rupture, dopa);
-            // Reset workspace ignition accumulator right after an active conversation turn
             st.brain_core.ignition_accumulator *= 0.25;
 
             let emo_ru = st.somatic.dominant.as_ru().to_string();
@@ -363,8 +402,8 @@ impl LivingMind {
                 entropy: out.dynamics.mean_entropy,
                 surprisal: out.dynamics.mean_surprisal,
             });
-            if st.inner_stream.len() > 40 {
-                let drain = st.inner_stream.len() - 40;
+            if st.inner_stream.len() > 60 {
+                let drain = st.inner_stream.len() - 60;
                 st.inner_stream.drain(..drain);
             }
 
@@ -387,14 +426,10 @@ impl LivingMind {
         self.save_state();
     }
 
-    /// Spawn the continuous closed-loop human brain threads:
-    /// 1) `human-brain-10hz`: 10 Hz (`100 ms`) LIF SpikingCortex + STDP + Thalamus + 10 Hz Hypothalamic Body ODEs (0% GPU).
-    /// 2) `broca-ignition-worker`: Sleeps passively on `Condvar` — wakes ONLY when `Thalamus` fires a real
-    ///    `GlobalIgnitionEvent`, verbalizes via raw `/completion` (NO user prompt!), and closes the loop back into SpikingCortex!
     pub fn spawn_living_loops(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::new();
 
-        // Thread 1: Continuous 10 Hz Real-Time Spiking Brain + Autonomic Body Loop (ZERO wall-clock thought timers!)
+        // Thread 1: Continuous 10 Hz Real-Time Spiking Brain + Autonomic Body + Tactile Decay (ZERO timers!)
         let m1 = Arc::clone(self);
         handles.push(thread::spawn(move || {
             while !m1.shutdown.load(Ordering::Relaxed) {
@@ -404,12 +439,17 @@ impl LivingMind {
                 }
                 let maybe_ignition = {
                     let Ok(mut st) = m1.state.lock() else { continue };
+                    st.sensorium.tick(0.1);
+                    let gpu_t = st.sensorium.hardware.gpu_temp_c;
+                    let mela = st.sensorium.hardware.melatonin;
+                    let cpres = st.sensorium.tactile.contact_presence;
+                    let typing = st.sensorium.tactile.typing_active;
+
                     st.somatic.tick_realtime(0.1);
+                    st.somatic.sync_physical_sensors(0.1, gpu_t, mela, cpres, typing);
                     let som_snap = st.somatic.clone();
                     let rep = st.brain_core.step_neural_tick(0.1, &som_snap);
 
-                    // Bottom-up neural firing feedback: spiking emotionally charged/ruptured assemblies
-                    // physically sustain cortisol/dopamine in real time WITHOUT calling Broca!
                     if rep.spikes_fired > 0 {
                         let mean_val: f32 = st
                             .brain_core
@@ -423,8 +463,8 @@ impl LivingMind {
                             st.somatic.chem.cortisol = (st.somatic.chem.cortisol + 0.014 * (-mean_val)).min(0.99);
                             st.somatic.chem.noradrenaline = (st.somatic.chem.noradrenaline + 0.012 * (-mean_val)).min(0.98);
                             st.somatic.recompute_symptoms();
-                        } else if mean_val > 0.25 {
-                            st.somatic.chem.dopamine = (st.somatic.chem.dopamine + 0.010 * mean_val).min(0.98);
+                        } else if mean_val > 0.25 && st.somatic.boredom_load < 0.50 {
+                            st.somatic.chem.dopamine = (st.somatic.chem.dopamine + 0.006 * mean_val).min(0.94);
                             st.somatic.recompute_symptoms();
                         }
                     }
@@ -443,7 +483,28 @@ impl LivingMind {
             }
         }));
 
-        // Thread 2: Event-Driven Broca Verbalization Worker (wakes ONLY on real Thalamic GlobalIgnition!)
+        // Thread 2: Physical Body Hardware Sensor Poll (GTX 1060 °C/load + Win32 RAM + Local Clock every 3s)
+        let m_hw = Arc::clone(self);
+        handles.push(thread::spawn(move || {
+            while !m_hw.shutdown.load(Ordering::Relaxed) {
+                for _ in 0..15 {
+                    if m_hw.shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                let mut hw = {
+                    let Ok(st) = m_hw.state.lock() else { continue };
+                    st.sensorium.hardware.clone()
+                };
+                hw.poll_real_sensors();
+                if let Ok(mut st) = m_hw.state.lock() {
+                    st.sensorium.hardware = hw;
+                }
+            }
+        }));
+
+        // Thread 3: Event-Driven Prefrontal Stream of Thought Worker (wakes ONLY on Thalamic Global Ignition!)
         if self.qwen.is_some() {
             let m2 = Arc::clone(self);
             handles.push(thread::spawn(move || {
@@ -463,6 +524,11 @@ impl LivingMind {
                     if m2.shutdown.load(Ordering::Relaxed) || m2.user_waiting.load(Ordering::Relaxed) {
                         continue;
                     }
+                    // Don't interrupt while the human is actively typing right in front of us!
+                    let typing_now = m2.state.lock().map(|s| s.sensorium.tactile.typing_active).unwrap_or(false);
+                    if typing_now {
+                        continue;
+                    }
                     let Ok(_llm_guard) = m2.llm_gate.try_lock() else {
                         continue;
                     };
@@ -470,45 +536,66 @@ impl LivingMind {
                         continue;
                     }
                     let Some(qb) = &m2.qwen else { continue };
-                    let som_snap = m2.state.lock().unwrap().somatic.clone();
 
-                    if let Ok((thought, dynamics, readout)) = qb.verbalize_global_ignition(&ign, &som_snap) {
-                        if !thought.is_empty() && !m2.shutdown.load(Ordering::Relaxed) {
-                            let ts = now_epoch_secs();
-                            let valence = (readout.warmth_joy + 0.5 * readout.curiosity_drive)
-                                - (readout.loss_pain + 0.6 * readout.alarm_threat);
-                            let (emo, hr) = {
-                                let mut st = m2.state.lock().unwrap();
-                                st.somatic.apply_lived_experience(&readout, &dynamics, &thought, "вспышка", None);
-                                let dopa = st.somatic.chem.dopamine;
-                                // Closed thalamocortical loop: feed Broca's continuation back as spikes + STDP!
-                                st.brain_core.reinject_thought_feedback(&thought, valence, readout.loss_pain, dopa);
-                                let emo = st.somatic.dominant.as_ru().to_string();
-                                let hr = st.somatic.symptoms.heart_rate_bpm;
-                                st.inner_stream.push(InnerThoughtRecord {
-                                    ts,
-                                    source: "вспышка".to_string(),
-                                    thought: thought.clone(),
-                                    emotion: emo.clone(),
-                                    heart_rate: hr,
-                                    entropy: dynamics.mean_entropy,
-                                    surprisal: dynamics.mean_surprisal,
-                                });
-                                if st.inner_stream.len() > 40 {
-                                    let drain = st.inner_stream.len() - 40;
-                                    st.inner_stream.drain(..drain);
+                    let (som_snap, felt_body, recent_thoughts, recent_chat) = {
+                        let st = m2.state.lock().unwrap();
+                        let som_snap = st.somatic.clone();
+                        let felt = st.sensorium.felt_self_summary(
+                            &st.somatic,
+                            st.brain_core.last_firing_rate_hz,
+                            st.brain_core.gaba_inhibition,
+                        );
+                        let ths: Vec<String> = st.inner_stream.iter().rev().take(4).rev().map(|r| r.thought.clone()).collect();
+                        let ch: Vec<(String, String)> = st.chat_log.iter().rev().take(2).rev().map(|r| (r.user.clone(), r.assistant.clone())).collect();
+                        (som_snap, felt, ths, ch)
+                    };
+
+                    match qb.continue_stream_of_thought(&ign, &som_snap, &felt_body, &recent_thoughts, &recent_chat) {
+                        Ok(Some((thought, dynamics, readout))) => {
+                            if !m2.shutdown.load(Ordering::Relaxed) {
+                                let ts = now_epoch_secs();
+                                let valence = (readout.warmth_joy + 0.5 * readout.curiosity_drive)
+                                    - (readout.loss_pain + 0.6 * readout.alarm_threat);
+                                let (emo, hr) = {
+                                    let mut st = m2.state.lock().unwrap();
+                                    st.somatic.apply_lived_experience(&readout, &dynamics, &thought, "поток", None);
+                                    let dopa = st.somatic.chem.dopamine;
+                                    st.brain_core.reinject_thought_feedback(&thought, valence, readout.loss_pain, dopa);
+                                    let emo = st.somatic.dominant.as_ru().to_string();
+                                    let hr = st.somatic.symptoms.heart_rate_bpm;
+                                    st.inner_stream.push(InnerThoughtRecord {
+                                        ts,
+                                        source: "поток".to_string(),
+                                        thought: thought.clone(),
+                                        emotion: emo.clone(),
+                                        heart_rate: hr,
+                                        entropy: dynamics.mean_entropy,
+                                        surprisal: dynamics.mean_surprisal,
+                                    });
+                                    if st.inner_stream.len() > 60 {
+                                        let drain = st.inner_stream.len() - 60;
+                                        st.inner_stream.drain(..drain);
+                                    }
+                                    (emo, hr)
+                                };
+                                if let Ok(mut b) = m2.brain.lock() {
+                                    b.ingest(&format!("lived_thought_{ts}"), &thought);
                                 }
-                                (emo, hr)
-                            };
-                            if let Ok(mut b) = m2.brain.lock() {
-                                b.ingest(&format!("lived_thought_{ts}"), &thought);
+                                m2.save_state();
+                                println!(
+                                    "[PFC Поток | {emo}, {:.0} уд/м, H={:.2}, S={:.2}] {thought}",
+                                    hr, dynamics.mean_entropy, dynamics.mean_surprisal
+                                );
                             }
-                            m2.save_state();
-                            println!(
-                                "[Thalamus Ignition • {:?} | E={:.2}>={:.2} | {emo}, {:.0} уд/м] {thought}",
-                                ign.ignited_labels, ign.workspace_energy, ign.threshold_crossed, hr
-                            );
                         }
+                        Ok(None) => {
+                            // PFC Reality Monitor rejected noise/repetition -> calm down via GABA + mild satiety!
+                            if let Ok(mut st) = m2.state.lock() {
+                                st.somatic.boredom_load = (st.somatic.boredom_load + 0.14).min(1.0);
+                                st.brain_core.gaba_inhibition = (st.brain_core.gaba_inhibition + 0.8).min(4.0);
+                            }
+                        }
+                        Err(_) => {}
                     }
                 }
             }));

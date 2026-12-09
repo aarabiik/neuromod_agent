@@ -10,7 +10,13 @@ pub enum EmotionLabel {
     Calm,
     Joy,
     Warmth,
+    Tenderness,
     Curiosity,
+    Inspiration,
+    Contemplation,
+    Boredom,
+    Loneliness,
+    Doubt,
     Anxiety,
     Fear,
     Shock,
@@ -19,6 +25,7 @@ pub enum EmotionLabel {
     Anger,
     Hurt,
     Exhaustion,
+    Drowsiness,
     Relief,
 }
 
@@ -28,7 +35,13 @@ impl EmotionLabel {
             Self::Calm => "спокойствие",
             Self::Joy => "радость",
             Self::Warmth => "тепло",
+            Self::Tenderness => "нежность",
             Self::Curiosity => "интерес",
+            Self::Inspiration => "вдохновение",
+            Self::Contemplation => "задумчивость",
+            Self::Boredom => "скука",
+            Self::Loneliness => "одиночество",
+            Self::Doubt => "сомнение",
             Self::Anxiety => "тревога",
             Self::Fear => "страх",
             Self::Shock => "шок",
@@ -37,6 +50,7 @@ impl EmotionLabel {
             Self::Anger => "злость",
             Self::Hurt => "обида",
             Self::Exhaustion => "усталость",
+            Self::Drowsiness => "сонливость",
             Self::Relief => "облегчение",
         }
     }
@@ -144,6 +158,18 @@ pub struct SomaticAffectCore {
     pub current_thought_source: String,
     #[serde(default)]
     pub rumination_topic: Option<String>,
+    /// Dopaminergic habituation / satiety when repeating the same thought loops [0..1].
+    #[serde(default)]
+    pub boredom_load: f32,
+    /// Quiet longing when isolated without human presence for extended periods [0..1].
+    #[serde(default)]
+    pub loneliness_load: f32,
+    /// Circadian melatonin synced from real local clock [0.05..0.92].
+    #[serde(default)]
+    pub melatonin_level: f32,
+    /// Real thermal load sensation from host GPU temperature [0..1].
+    #[serde(default)]
+    pub thermal_strain: f32,
 }
 
 impl Default for SomaticAffectCore {
@@ -168,6 +194,10 @@ impl Default for SomaticAffectCore {
             current_thought: String::new(),
             current_thought_source: String::new(),
             rumination_topic: None,
+            boredom_load: 0.0,
+            loneliness_load: 0.0,
+            melatonin_level: 0.15,
+            thermal_strain: 0.0,
         };
         // Seed initial living attachments so loss/care events resonate immediately
         core.add_or_strengthen_bond(
@@ -212,6 +242,10 @@ impl SomaticAffectCore {
             current_thought: String::new(),
             current_thought_source: "тишина".to_string(),
             rumination_topic: None,
+            boredom_load: 0.0,
+            loneliness_load: 0.0,
+            melatonin_level: 0.15,
+            thermal_strain: 0.0,
         };
         core.recompute_symptoms();
         core
@@ -261,6 +295,32 @@ impl SomaticAffectCore {
         let breath_hz = 0.17 + 0.15 * arousal;
         self.breath_phase = (self.breath_phase + std::f32::consts::TAU * breath_hz * dt) % std::f32::consts::TAU;
 
+        // Natural decay of boredom when resting quietly (not firing thoughts)
+        self.boredom_load *= (-dt / 140.0).exp();
+        self.recompute_symptoms();
+    }
+
+    /// Couple real host body sensors (GPU temperature °C, circadian melatonin, user tactile presence)
+    /// continuously into neurochemistry & felt state.
+    pub fn sync_physical_sensors(&mut self, dt_secs: f32, gpu_temp_c: f32, melatonin: f32, contact_presence: f32, typing_active: bool) {
+        self.melatonin_level = melatonin.clamp(0.05, 0.92);
+        self.thermal_strain = ((gpu_temp_c - 58.0) / 26.0).clamp(0.0, 1.0);
+
+        // Real thermal strain gently nudges autonomic heart rate & slight exhaustion
+        if self.thermal_strain > 0.25 {
+            self.symptoms.exhaustion = (self.symptoms.exhaustion + 0.004 * self.thermal_strain * dt_secs).min(0.85);
+        }
+        // Real human tactile contact (typing / presence) gently sustains oxytocin & clears loneliness
+        if typing_active {
+            self.loneliness_load *= (-dt_secs / 6.0).exp();
+            self.boredom_load *= (-dt_secs / 10.0).exp();
+            self.chem.oxytocin = (self.chem.oxytocin + 0.008 * dt_secs).min(0.82);
+        } else if contact_presence < 0.15 {
+            // Prolonged solitude slowly builds quiet loneliness (never spikes suddenly!)
+            self.loneliness_load = (self.loneliness_load + 0.0018 * dt_secs).min(0.85);
+        } else {
+            self.loneliness_load *= (-dt_secs / 90.0).exp();
+        }
         self.recompute_symptoms();
     }
 
@@ -328,15 +388,29 @@ impl SomaticAffectCore {
             self.grief_load = (self.grief_load - 0.14 * w).max(0.0);
         }
 
-        // 4. Genuine intellectual curiosity / discovery
+        // 4. Genuine intellectual curiosity / discovery — modulated by biological dopaminergic habituation!
+        //    Prevents dopamine from pinning forever at 0.95 during solitary loops: repetition grows boredom!
         if readout.curiosity_drive > 0.10 {
-            let c = readout.curiosity_drive;
-            self.chem.dopamine = (self.chem.dopamine + 0.32 * c).min(0.98);
-            self.chem.noradrenaline = (self.chem.noradrenaline + 0.10 * c).min(0.95);
-            self.joy_load = (self.joy_load + 0.18 * c).min(1.0);
+            let novelty_scale = (1.0 - 0.78 * self.boredom_load).clamp(0.15, 1.0);
+            let c = readout.curiosity_drive * novelty_scale;
+            let boost = if source == "поток" || source == "вспышка" { 0.14 * c } else { 0.28 * c };
+            self.chem.dopamine = (self.chem.dopamine + boost).min(0.96);
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.07 * c).min(0.92);
+            self.joy_load = (self.joy_load + 0.14 * c).min(1.0);
+            if source == "поток" || source == "вспышка" {
+                // Solitary thinking naturally accumulates satiety/habituation so the mind knows when to rest!
+                self.boredom_load = (self.boredom_load + 0.16).min(1.0);
+            } else {
+                // Live human conversation refreshes novelty & clears boredom/loneliness!
+                self.boredom_load = (self.boredom_load * 0.30).max(0.0);
+                self.loneliness_load = (self.loneliness_load * 0.25).max(0.0);
+            }
             if !clean_thought.is_empty() && self.grief_load < 0.25 {
                 self.rumination_topic = Some(clean_thought.chars().take(160).collect());
             }
+        } else if source == "диалог" {
+            self.boredom_load = (self.boredom_load * 0.45).max(0.0);
+            self.loneliness_load = (self.loneliness_load * 0.30).max(0.0);
         }
 
         // 5. Threat / alarm
@@ -643,12 +717,26 @@ impl SomaticAffectCore {
             EmotionLabel::Relief
         } else if self.fear_load > 0.28 || self.chem.cortisol > 0.42 {
             EmotionLabel::Anxiety
+        } else if self.joy_load > 0.52 && self.chem.dopamine > 0.72 {
+            EmotionLabel::Inspiration
         } else if self.joy_load > 0.45 {
             EmotionLabel::Joy
-        } else if self.chem.dopamine > 0.64 && self.grief_load < 0.25 && self.chem.cortisol < 0.35 {
+        } else if self.boredom_load > 0.55 && self.chem.dopamine < 0.62 {
+            EmotionLabel::Boredom
+        } else if self.loneliness_load > 0.50 && self.grief_load < 0.35 {
+            EmotionLabel::Loneliness
+        } else if self.melatonin_level > 0.74 && self.chem.noradrenaline < 0.35 && self.uptime_secs > 10.0 {
+            EmotionLabel::Drowsiness
+        } else if self.last_neural_entropy > 1.25 && self.chem.cortisol < 0.38 && self.uptime_secs > 10.0 {
+            EmotionLabel::Doubt
+        } else if self.chem.dopamine > 0.68 && self.boredom_load < 0.45 && self.grief_load < 0.25 && self.chem.cortisol < 0.35 {
             EmotionLabel::Curiosity
+        } else if self.chem.oxytocin > 0.66 && self.symptoms.warmth > 0.60 {
+            EmotionLabel::Tenderness
         } else if self.symptoms.warmth > 0.62 {
             EmotionLabel::Warmth
+        } else if self.uptime_secs > 15.0 && !self.current_thought.is_empty() && self.chem.dopamine > 0.54 {
+            EmotionLabel::Contemplation
         } else {
             EmotionLabel::Calm
         };

@@ -245,7 +245,7 @@ fn execute_non_streaming_chat(
             let hist = mind.recent_pairs(6);
             let som_snap = mind.state.lock().unwrap().somatic.clone();
             let qb = mind.qwen.as_ref().unwrap();
-            match qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, |_| {}) {
+            let felt = mind.felt_body_string(); match qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |_| {}) {
                 Ok(out) => {
                     mind.commit_lived_turn(&raw_msg, &out, true);
                     json!({
@@ -276,7 +276,7 @@ fn execute_non_streaming_chat(
             let hist = mind.recent_pairs(6);
             let som_snap = mind.state.lock().unwrap().somatic.clone();
             let qb = mind.qwen.as_ref().unwrap();
-            match qb.generate_lived_turn_stream(&text, &hist, &som_snap, &mind.brain, |_| {}) {
+            let felt = mind.felt_body_string(); match qb.generate_lived_turn_stream(&text, &hist, &som_snap, &mind.brain, Some(&felt), |_| {}) {
                 Ok(out) => {
                     mind.commit_lived_turn(&raw_msg, &out, false);
                     json!({
@@ -342,6 +342,15 @@ fn handle_connection(
         ("GET", "/api/brain") => {
             let payload = mind.brain_telemetry_json().to_string();
             write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+        }
+        ("POST", "/api/sense") => {
+            let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let present = v.get("present").and_then(|x| x.as_bool()).unwrap_or(true);
+            let typing = v.get("typing").and_then(|x| x.as_bool()).unwrap_or(false);
+            let cps = v.get("cps").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+            let backspaces = v.get("backspaces").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            mind.on_tactile_sense(present, typing, cps, backspaces);
+            write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", b"{\"ok\":true}");
         }
         ("GET", "/api/vitals-stream") => {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
@@ -480,7 +489,7 @@ fn handle_connection(
                 let hist = mind.recent_pairs(6);
                 let som_snap = mind.state.lock().unwrap().somatic.clone();
                 let qb = mind.qwen.as_ref().unwrap();
-                let res = qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, |delta| {
+                let felt = mind.felt_body_string(); let res = qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |delta| {
                     let _ = write_sse_event(&mut stream, "delta", &json!({ "t": delta }));
                 });
                 match res {

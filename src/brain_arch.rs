@@ -190,7 +190,7 @@ impl HumanBrainCore {
             "были", "есть", "очень", "просто", "если", "когда", "тоже", "даже", "только", "уже",
             "еще", "тут", "там", "вот", "нужно", "может", "сейчас", "потом", "через", "всегда",
             "никогда", "пока", "после", "чтобы", "такой", "такая", "такие", "этот", "этого",
-            "который", "которая", "которые", "сегодня", "вчера", "завтра", "дарова", "привет", "объясни", "расскажи", "коротко", "напиши", "помоги", "сделай", "скажи", "покажи", "потому", "значит",
+            "который", "которая", "которые", "которого", "которой", "котором", "которых", "которым", "один", "одна", "одно", "одного", "двух", "других", "другого", "например", "обычно", "собой", "себя", "своей", "своего", "всех", "всей", "всем", "этом", "этой", "этих", "таким", "таких", "сегодня", "вчера", "завтра", "дарова", "привет", "объясни", "расскажи", "коротко", "напиши", "помоги", "сделай", "скажи", "покажи", "потому", "значит",
         ];
         let mut out = Vec::new();
         for raw in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -413,7 +413,7 @@ impl HumanBrainCore {
         let noise_sigma = 0.055 + 0.045 * dopa + 0.03 * cort - 0.025 * sero;
         let ltp_lr = 0.04 + 0.09 * dopa;
         // GABAergic inhibitory interneuron pool decays with tau = 24s (Wilson-Cowan E/I balance)
-        self.gaba_inhibition *= (-dt / 24.0).exp();
+        self.gaba_inhibition *= (-dt / 38.0).exp();
         let gaba_current = 0.24 * self.gaba_inhibition;
 
         // 1. Collect synaptic currents from assemblies that are currently strongly depolarized / recently active
@@ -567,9 +567,15 @@ impl HumanBrainCore {
         if !spiked_ids.is_empty() {
             self.ignition_accumulator += 0.28 * (spiked_ids.len() as f32).min(3.0);
         }
-        // Post-ignition global refractory threshold relaxes slowly back toward biological baseline (2.35)
-        let base_th = (2.35 - 0.55 * cort - 0.25 * (dopa - 0.5).max(0.0)).clamp(1.65, 2.55);
-        self.ignition_threshold += (base_th - self.ignition_threshold) * (1.0 - (-dt / 48.0).exp());
+        // Post-ignition global refractory threshold relaxes slowly back toward biological baseline.
+        // Boredom/satiety & nocturnal melatonin organically RAISE the threshold so the mind knows when to rest in silence!
+        let base_th = (2.45
+            - 0.55 * cort
+            - 0.20 * (dopa - 0.5).max(0.0)
+            + 1.85 * somatic.boredom_load
+            + 0.65 * (somatic.melatonin_level - 0.55).max(0.0))
+            .clamp(1.65, 5.20);
+        self.ignition_threshold += (base_th - self.ignition_threshold) * (1.0 - (-dt / 60.0).exp());
 
         let mut ignition = None;
         if self.ignition_accumulator >= self.ignition_threshold && self.workspace.len() >= 2 {
@@ -588,8 +594,8 @@ impl HumanBrainCore {
             // Global post-ignition hyperpolarization + strong local habituation (prevents epileptic loops on same cluster
             // and shifts subsequent spikes organically onto newly associated concepts!)
             self.ignition_accumulator = 0.0;
-            self.ignition_threshold = 6.8;
-            self.gaba_inhibition = (self.gaba_inhibition + 1.55).min(3.5);
+            self.ignition_threshold = 7.8;
+            self.gaba_inhibition = (self.gaba_inhibition + 1.95).min(4.0);
             for slot in self.workspace.iter_mut().take(3) {
                 slot.energy *= 0.18;
                 if let Some(a) = self.assemblies.get_mut(&slot.assembly_id) {

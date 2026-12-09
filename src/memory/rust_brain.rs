@@ -507,10 +507,15 @@ impl RustBrain {
             "это", "как", "что", "или", "для", "при", "про", "без", "над", "под", "его", "она",
             "они", "быть", "было", "были", "есть", "очень", "просто", "если", "когда", "тоже",
             "даже", "только", "уже", "еще", "тут", "там", "вот", "может", "сейчас", "потом",
-            "через", "всегда", "никогда", "после", "чтобы", "такой", "этот", "этого", "который",
-            "которая", "которые", "также", "между", "более", "менее", "однако", "потому", "значит",
-            "является", "могут", "можно", "нужно", "этом", "этой", "этих", "будет", "будут",
-            "изза", "либо", "пока", "меня", "тебя", "тебе", "себя", "свой", "наши", "ваши",
+            "через", "всегда", "никогда", "после", "чтобы", "такой", "такая", "такие", "таким",
+            "таких", "такого", "этот", "этого", "этом", "этой", "этих", "этим", "который",
+            "которая", "которые", "которого", "которой", "котором", "которых", "которым",
+            "также", "между", "более", "менее", "однако", "потому", "значит", "например", "обычно",
+            "является", "могут", "можно", "нужно", "будет", "будут", "изза", "либо", "пока",
+            "меня", "тебя", "тебе", "себя", "собой", "свой", "своей", "своего", "наши", "ваши",
+            "один", "одна", "одно", "одного", "одной", "двух", "трех", "других", "другого",
+            "другой", "другие", "всех", "всей", "всем", "часть", "части", "числа", "случае",
+            "образом", "перед", "около", "внутри", "снаружи", "через", "python",
         ];
         let mut ranked: Vec<(String, usize)> = self
             .synapses
@@ -518,12 +523,14 @@ impl RustBrain {
             .filter_map(|(word, nbrs)| {
                 let len = word.chars().count();
                 let df = *self.doc_freq.get(word).unwrap_or(&0);
-                if len >= 4
+                // Strictly meaningful Cyrillic content hubs (no pronouns, numerals, or Latin boilerplate)
+                let is_cyrillic = word.chars().all(|c| ('а'..='я').contains(&c) || c == 'ё');
+                if len >= 5
                     && len <= 15
-                    && df >= 6
-                    && df <= 260
+                    && df >= 8
+                    && df <= 200
+                    && is_cyrillic
                     && !stop.contains(&word.as_str())
-                    && word.chars().all(|c| c.is_alphabetic())
                     && nbrs.len() >= 4
                 {
                     Some((word.clone(), nbrs.len()))
@@ -539,10 +546,15 @@ impl RustBrain {
         let mut edges = Vec::new();
         for u in &nodes {
             if let Some(nbrs) = self.synapses.get(u) {
-                for (v, &w) in nbrs {
-                    if u != v && node_set.contains(v.as_str()) && w >= 0.05 {
-                        edges.push((u.clone(), v.clone(), w.clamp(0.05, 0.75)));
-                    }
+                // Sparse biological cortical connectivity: strictly top-5 strongest synapses per hub!
+                let mut cand: Vec<(&String, f32)> = nbrs
+                    .iter()
+                    .filter(|(v, &w)| u != *v && node_set.contains(v.as_str()) && w >= 0.06)
+                    .map(|(v, &w)| (v, w))
+                    .collect();
+                cand.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+                for (v, w) in cand.into_iter().take(5) {
+                    edges.push((u.clone(), v.clone(), w.clamp(0.06, 0.55)));
                 }
             }
         }

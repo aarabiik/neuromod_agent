@@ -1,5 +1,7 @@
 # `neuromod_agent` — 100% Pure Rust (`DualWeight × Qwen4-35B-A3B` + `LivingMind` + `ExperientialAmygdala` + Vulkan GPU)
 
+> **Главное правило проекта:** [BRAIN_PRINCIPLES.md](BRAIN_PRINCIPLES.md) — всё строится по принципам живого человеческого мозга (сквозной поток ПФК, реальные датчики тела EmbodiedSensorium, 20 человеческих чувств, ГАМК E/I баланс, ПФК-фильтр шума по logprobs, 0 таймеров и 0 бутафории).
+
 Автономный нейро-символьный локальный ИИ на **100% чистом Rust** (0 `.py`-файлов в репозитории) с непрерывной моделью живой психики (`LivingMind`), реальными вероятностями нейросети (`logprobs`), векторной миндалиной (`ExperientialAmygdala`) и двумя локальными бэкендами:
 
 - **Непрерывная психика и физиология (`src/living_mind.rs`, `src/memory/amygdala.rs`, `src/memory/somatic.rs`):**

@@ -578,3 +578,51 @@ fn test_human_brain_core_10hz_lif_stdp_rumination_and_thalamic_ignition() {
     assert!(ign_delta <= 2, "GABA E/I balance must prevent manic runaway ignitions, got {ign_delta} in 30s");
     assert!(core.gaba_inhibition.is_finite());
 }
+
+#[test]
+fn test_embodied_sensorium_pfc_reality_monitor_and_boredom_habituation() {
+    use neuromod_agent::memory::{EmbodiedSensorium, EmotionLabel, NeuralDynamics, SomaticAffectCore};
+    use neuromod_agent::qwen_bridge::QwenBridge;
+
+    let mut sens = EmbodiedSensorium::default();
+    sens.hardware.gpu_temp_c = 66.0;
+    sens.hardware.local_hour = 22;
+    sens.hardware.local_minute = 45;
+    sens.hardware.melatonin = neuromod_agent::memory::HardwareBodySense::melatonin_for_hour(22, 45);
+    sens.tactile.on_touch_event(true, true, 6.2, 0);
+    let mut som = SomaticAffectCore::new_tabula_rasa();
+    let felt = sens.felt_self_summary(&som, 9.0, 0.3);
+    assert!(felt.contains("поздний вечер") && felt.contains("клавиш"), "felt={felt}");
+    let line = sens.compact_body_line(&som);
+    assert!(line.contains("66°C") && line.contains("поздний вечер"), "line={line}");
+
+    sens.tactile.on_touch_event(true, true, 2.0, 3);
+    assert!(sens.tactile.contact_label_ru().contains("стирает"));
+
+    let bad_lp = NeuralDynamics { mean_surprisal: 2.68, peak_surprisal: 4.5, mean_entropy: 2.39, entropy_drop: 0.0, n_tokens: 12 };
+    let good_lp = NeuralDynamics { mean_surprisal: 0.85, peak_surprisal: 1.5, mean_entropy: 1.05, entropy_drop: 0.1, n_tokens: 28 };
+    assert!(!QwenBridge::pfc_accepts_thought("В голове вдруг сошлись 20496458731.", &bad_lp, &[]));
+    assert!(!QwenBridge::pfc_accepts_thought("Какая-то случайная цифра 9805133742060001 и тишина.", &good_lp, &[]));
+    assert!(!QwenBridge::pfc_accepts_thought("Я не уверен, что такое таламическая вспышка в мозге.", &good_lp, &[]));
+    assert!(!QwenBridge::pfc_accepts_thought("Я почувствовал(а), что мысли текут слишком быстро.", &good_lp, &[]));
+
+    let ok_thought = "Если время не фон, а следствие самих взаимодействий, то в полной пустоте без обмена энергией оно вообще теряет смысл.";
+    assert!(QwenBridge::pfc_accepts_thought(ok_thought, &good_lp, &[]));
+    assert!(!QwenBridge::pfc_accepts_thought(ok_thought, &good_lp, &[ok_thought.to_string()]));
+
+    som.chem.dopamine = 0.56;
+    som.boredom_load = 0.70;
+    som.recompute_symptoms();
+    assert_eq!(som.dominant, EmotionLabel::Boredom);
+
+    let mut brain = BrainBridge::new(64, 128, 42);
+    for i in 0..12 {
+        brain.ingest(
+            &format!("p{i}"),
+            "квантовая система энергии волна пространство материя гравитация фотон которого котором которых например один двух",
+        );
+    }
+    let (nodes, edges) = brain.export_dmn_subgraph(20);
+    assert!(!nodes.iter().any(|n| n == "котором" || n == "которых" || n == "например" || n == "один"));
+    assert!(edges.len() <= nodes.len() * 5);
+}
