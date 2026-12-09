@@ -7,6 +7,7 @@
 //!   3. `ExperientialAmygdala` + Active-Inference `logprobs` directly drive `SomaticAffectCore` neurochemistry.
 //! - Also powers silent spontaneous background thoughts during idle intervals.
 
+use crate::brain_arch::GlobalIgnitionEvent;
 use crate::memory::{
     AmygdalaReadout, BrainBridge, ExperientialAmygdala, LogprobAccumulator, NeuralDynamics,
     SomaticAffectCore,
@@ -623,40 +624,95 @@ impl QwenBridge {
         Ok((out.reply, out.used_memory))
     }
 
-    /// Silent autonomous inner thought during idle pauses — genuinely reflects on recent memory or explores an association!
-    pub fn spontaneous_inner_thought(
+    /// Pure Broca/Wernicke raw stream continuation triggered ONLY by a real Thalamic `GlobalIgnitionEvent`
+    /// from `HumanBrainCore` (`SpikingCortex` + `Thalamus`).
+    /// ZERO wall-clock timer, ZERO `"user"` role, ZERO interviewer question `"что ты думаешь сейчас?"`!
+    pub fn verbalize_global_ignition(
         &self,
+        ignition: &GlobalIgnitionEvent,
         somatic_snapshot: &SomaticAffectCore,
-        recent_history: &[(String, String)],
-        memory_seed: Option<&str>,
     ) -> Result<(String, NeuralDynamics, AmygdalaReadout), String> {
-        let sys = "Ты — DualWeight, живой локальный ИИ. Сейчас пауза, пользователь молчит. \
-                   Подумай про себя — 1-2 короткие живые искренние мысли от первого лица на чистом русском (до 35 слов): \
-                   либо тихо перевари то, что недавно происходило в разговоре, либо покрути всплывшую ассоциацию из памяти. \
-                   Никаких обращений к пользователю, не упоминай цифры пульса и не обрывай мысль на полуслове — закончи 1-2 цельными короткими предложениями без тегов.";
+        let seed = if let Some(trace) = ignition.episode_traces.first() {
+            let clean_trace: String = trace.chars().take(150).collect();
+            format!("В памяти само всплыло: {clean_trace} — ")
+        } else if ignition.ignited_labels.len() >= 2 {
+            format!(
+                "В голове вдруг сошлись «{}» и «{}» — ",
+                ignition.ignited_labels[0], ignition.ignited_labels[1]
+            )
+        } else if let Some(lbl) = ignition.ignited_labels.first() {
+            format!("Мысль снова зацепилась за «{lbl}» — ")
+        } else {
+            return Err("Empty ignition cluster".into());
+        };
 
-        let mut prompt = format!(
-            "Сейчас тишина. Твоё телесное ощущение: {}, пульс {:.0}.",
-            somatic_snapshot.dominant.as_ru(),
-            somatic_snapshot.symptoms.heart_rate_bpm
+        let felt = somatic_snapshot.dominant.as_ru();
+        // Raw Qwen4 assistant continuation via `/completion` — NO user turn, NO external question!
+        let raw_prompt = format!(
+            "<|im_start|>system\nВнутренний речевой поток DualWeight (состояние: {felt}). \
+             Продолжай мысль естественно от первого лица на чистом русском (1-2 коротких законченных предложения, без цифр, без английских слов и без обращения к собеседнику).<|im_end|>\n\
+             <|im_start|>assistant\n<think>\n</think>\n{seed}"
         );
-        if let Some((u, a)) = recent_history.last() {
-            let u_short: String = u.chars().take(140).collect();
-            let a_short: String = a.chars().take(160).collect();
-            prompt.push_str(&format!("\nНедавний разговор: собеседник сказал «{u_short}», ты ответила «{a_short}»."));
-        }
-        if let Some(topic) = &somatic_snapshot.rumination_topic {
-            prompt.push_str(&format!("\nВ глубине памяти всё ещё держится след: «{topic}»."));
-        }
-        if let Some(seed) = memory_seed.map(str::trim).filter(|s| !s.is_empty()) {
-            prompt.push_str(&format!("\nИз памяти случайно всплыла ассоциация: {seed}."));
-        }
-        prompt.push_str("\nЧто сейчас само собой проносится у тебя в голове?");
 
-        let (thought, dynamics) = self.call_chat_api_plain(sys, &[], &prompt, 0.78, 0.92, 128)?;
-        let clean = thought.trim().trim_matches('"').trim_matches('«').trim_matches('»').to_string();
-        let readout = self.amygdala.read_experience(&clean, &dynamics);
-        Ok((clean, dynamics, readout))
+        let payload = json!({
+            "prompt": raw_prompt,
+            "n_predict": 96,
+            "temperature": (0.76 - 0.18 * somatic_snapshot.symptoms.cognitive_fog).clamp(0.45, 0.90),
+            "top_p": 0.90,
+            "top_k": 20,
+            "min_p": 0.01,
+            "repeat_penalty": 1.15,
+            "n_probs": 4,
+            "stop": ["<|im_end|>", "<|endoftext|>", "\n\n", "Пользователь:", "Собеседник:"],
+            "cache_prompt": false
+        });
+
+        let url = format!("{}/completion", self.base_url());
+        let resp = self
+            .agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&payload.to_string())
+            .map_err(|e| format!("Broca /completion error: {e}"))?;
+        let text = resp.into_string().map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+
+        // Extract real token logprobs from llama.cpp `/completion` `completion_probabilities`
+        let mut lp_acc = LogprobAccumulator::default();
+        if let Some(arr) = v["completion_probabilities"].as_array() {
+            for item in arr {
+                let mut tops = Vec::with_capacity(4);
+                let chosen = item["logprob"].as_f64().or_else(|| {
+                    item["probs"].as_array().and_then(|ps| ps.first()).and_then(|p| p["prob"].as_f64()).map(|p| p.max(1e-9).ln())
+                });
+                if let Some(top_arr) = item["top_logprobs"].as_array() {
+                    for t in top_arr {
+                        if let Some(lp) = t["logprob"].as_f64() {
+                            tops.push(lp);
+                        }
+                    }
+                } else if let Some(probs_arr) = item["probs"].as_array() {
+                    for p in probs_arr {
+                        if let Some(pr) = p["prob"].as_f64() {
+                            tops.push(pr.max(1e-9).ln());
+                        }
+                    }
+                }
+                if let Some(c) = chosen {
+                    lp_acc.push_token(c, &tops);
+                }
+            }
+        }
+
+        let cont = v["content"].as_str().unwrap_or("").trim();
+        let full = if cont.is_empty() {
+            String::new()
+        } else {
+            strip_think_tags(&format!("{seed}{cont}"))
+        };
+        let dynamics = lp_acc.finish();
+        let readout = self.amygdala.read_experience(&full, &dynamics);
+        Ok((full, dynamics, readout))
     }
 
     /// Generate Python code with Qwen4 + real Python 3.12 verification + self-repair loop + Eureka dopamine!
@@ -753,6 +809,9 @@ pub fn strip_think_tags(raw: &str) -> String {
             s.truncate(start);
             break;
         }
+    }
+    if let Some(idx) = s.find("</think>") {
+        s = s[idx + "</think>".len()..].to_string();
     }
     s.trim().to_string()
 }

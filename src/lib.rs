@@ -9,3 +9,4 @@ pub mod training;
 pub mod server;
 pub mod qwen_bridge;
 pub mod living_mind;
+pub mod brain_arch;

@@ -339,6 +339,10 @@ fn handle_connection(
             let payload = mind.history_json().to_string();
             write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
         }
+        ("GET", "/api/brain") => {
+            let payload = mind.brain_telemetry_json().to_string();
+            write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+        }
         ("GET", "/api/vitals-stream") => {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
             if !begin_sse_response(&mut stream) {
@@ -464,6 +468,7 @@ fn handle_connection(
             let (eff_mode, text) = classify_chat_mode(&raw_msg, req_mode);
             let t0 = Instant::now();
 
+            mind.sense_user_input(&raw_msg);
             if mind.qwen.is_some() && (eff_mode == "chat" || eff_mode == "dream") {
                 let _wait_guard = UserWaitingGuard::acquire(&mind);
                 let _llm_lock = mind.llm_gate.lock().unwrap();

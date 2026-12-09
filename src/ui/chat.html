@@ -272,7 +272,7 @@ function updateStatusUI(st) {
 
   if (s.thought && s.thought.trim().length > 0) {
     $('thoughtBox').classList.add('visible');
-    $('thoughtSrc').textContent = s.thought_source === 'тишина' ? 'В мыслях • тишина' : 'В мыслях';
+    $('thoughtSrc').textContent = s.thought_source === 'вспышка' ? 'Вспышка в коре' : 'В мыслях';
     $('thoughtTxt').textContent = s.thought;
   }
 }

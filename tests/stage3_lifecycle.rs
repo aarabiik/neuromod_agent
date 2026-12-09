@@ -500,3 +500,72 @@ fn test_living_mind_amygdala_logprobs_realtime_hrv_and_inner_stream_parser() {
     let (_t, _p, max_code) = QwenBridge::sampling_for_somatic(&SomaticAffectCore::new_tabula_rasa(), true);
     assert_eq!(max_code, 2048);
 }
+
+#[test]
+fn test_human_brain_core_10hz_lif_stdp_rumination_and_thalamic_ignition() {
+    use neuromod_agent::brain_arch::HumanBrainCore;
+    use neuromod_agent::memory::SomaticAffectCore;
+
+    let mut brain = BrainBridge::new(64, 128, 42);
+    let mut core = HumanBrainCore::new(1337);
+    let mut som = SomaticAffectCore::new_tabula_rasa();
+
+    // 1. Quiet empty cortex produces ZERO forced ignitions (no wall-clock timers!)
+    for _ in 0..100 {
+        let rep = core.step_neural_tick(0.1, &som);
+        assert!(rep.ignition.is_none(), "Empty quiet cortex must NEVER fire a timer ignition!");
+        assert_eq!(rep.workspace_capacity, 7);
+    }
+
+    // 2. Sensory encoding creates assemblies, wires Hebbian STDP synapses, and fires real LIF spikes
+    let (_pe1, _) = core.receive_sensory_input(
+        "квантовая запутанность фотонов и сверхпроводящие кубиты",
+        &brain,
+        0.55,
+        0.0,
+    );
+    assert!(core.assemblies.len() >= 4);
+    let syn_before = core.synapse_count();
+    assert!(syn_before >= 6, "Hebbian co-activation must wire cortical synapses");
+
+    // Stimulate a lived episode & verify STDP + Thalamic Global Ignition occurs organically from spike synchrony
+    brain.ingest("lived_ep_0", "Мы обсуждали квантовую коррекцию ошибок и топологические кубиты");
+    let (_pe2, recalled) = core.receive_sensory_input("топологические кубиты и квантовая коррекция", &brain, 0.4, 0.0);
+    assert!(!recalled.is_empty(), "Hippocampus CA3 must complete lived episode pattern");
+
+    let mut saw_ignition = false;
+    let mut saw_spikes = 0usize;
+    for _ in 0..80 {
+        let rep = core.step_neural_tick(0.1, &som);
+        saw_spikes += rep.spikes_fired;
+        if let Some(ign) = rep.ignition {
+            assert!(ign.workspace_energy >= ign.threshold_crossed);
+            assert!(ign.ignited_labels.len() >= 2);
+            // Global post-ignition refractory threshold must jump up immediately!
+            assert!(core.ignition_threshold > 4.0);
+            saw_ignition = true;
+            break;
+        }
+    }
+    assert!(saw_spikes > 0 && saw_ignition, "Synchronized cortical spikes must organically cross Thalamic Ignition");
+    assert!(core.total_stdp_updates > 0);
+
+    // 3. Real neuromodulation: high cortisol/cognitive fog physically narrows Thalamic Working Memory (7 -> 3 slots)
+    //    AND drives autonomous rumination spikes on ruptured high-salience assemblies!
+    let (_pe3, _) = core.receive_sensory_input("потеря близкого друга навсегда пустота", &brain, -0.85, 0.85);
+    som.chem.cortisol = 0.90;
+    som.grief_load = 0.80;
+    som.shock_load = 0.65;
+    som.recompute_symptoms();
+    let rep_fog = core.step_neural_tick(0.1, &som);
+    assert!(rep_fog.workspace_capacity <= 5, "High fog must narrow Thalamic workspace capacity, got {}", rep_fog.workspace_capacity);
+
+    let mut ruptured_spikes = 0u64;
+    for _ in 0..120 {
+        let _ = core.step_neural_tick(0.1, &som);
+    }
+    for a in core.assemblies.values().filter(|a| a.ruptured) {
+        ruptured_spikes += a.spike_count;
+    }
+    assert!(ruptured_spikes > 0, "High cortisol must drive real autonomous rumination spikes on ruptured assemblies");
+}
