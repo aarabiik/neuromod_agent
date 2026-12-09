@@ -253,8 +253,8 @@ impl AgentOrchestrator {
         let used_memory = mem_snippet.is_some();
 
         // 3. Build prompt strictly inside trained RoPE window (<= 192 total tokens)
-        let max_ctx_budget = self.model.config.max_seq_len.min(192);
-        let max_gen = 96usize;
+        let max_ctx_budget = self.model.config.max_seq_len.min(if self.model.config.d_model >= 384 { 224 } else { 192 });
+        let max_gen = if self.model.config.d_model >= 384 { 140usize } else { 96usize };
         let max_prompt = max_ctx_budget.saturating_sub(max_gen);
         let is_followup = !used_memory && !acute_emotion && !history.is_empty() && (
             lc.starts_with("а ") || lc.starts_with("и ") || lc.starts_with("но ")
@@ -391,6 +391,92 @@ impl AgentOrchestrator {
         Ok(rep)
     }
 
+    /// Neural Python generation with real Python 3.12 verification + self-repair feedback loop!
+    /// DualWeightLM writes Python code -> real `python -I -S` executes it -> stderr triggers retry,
+    /// success triggers Eureka dopamine and writes verified code into AffectiveMemory & RustBrain.
+    pub fn generate_verified_python(
+        &mut self,
+        task: &str,
+        max_attempts: usize,
+        turn_seed: u64,
+    ) -> Result<(String, Option<String>, crate::training::python_corpus::PythonVerifyResult, usize), String> {
+        use crate::training::corpus::format_chat_prompt;
+        use crate::training::python_corpus::{extract_python_code, verify_python_code};
+
+        let mut last_reply = String::new();
+        let mut last_code: Option<String> = None;
+        let mut last_vr = crate::training::python_corpus::PythonVerifyResult {
+            ok: false,
+            stdout: String::new(),
+            stderr: "No code generated".into(),
+            elapsed_ms: 0.0,
+            python_found: false,
+        };
+        let mut error_feedback: Option<String> = None;
+        let attempts = max_attempts.clamp(1, 3);
+
+        for attempt in 0..attempts {
+            let mem = self.brain.lock().ok().and_then(|b| crate::training::pick_memory_for_query(&b, task));
+            let full_task = match &error_feedback {
+                Some(err) => format!("{task}\nИсправь ошибку Python: {err}"),
+                None => task.to_string(),
+            };
+            let prompt = format_chat_prompt(mem.as_deref(), &[], &full_task);
+            let mut pids = self.tokenizer.encode(&prompt);
+            let max_prompt = self.model.config.max_seq_len.saturating_sub(96).max(32);
+            if pids.len() > max_prompt {
+                pids.drain(..pids.len() - max_prompt);
+            }
+            let opts = crate::model::GenerateOptions {
+                max_new_tokens: 140,
+                temperature: if attempt == 0 { 0.15 } else { 0.35 + 0.15 * attempt as f32 },
+                top_p: 0.9,
+                top_k: 24,
+                repetition_penalty: 1.06,
+                eos_token_id: Some(self.tokenizer.eos_id),
+                use_fast_weights: false,
+                record_hebbian: false,
+                greedy: attempt == 0,
+                seed: turn_seed + (attempt as u64) * 97,
+                ..Default::default()
+            };
+            let gen = self.model.generate::<fn(&[usize], &mut [f32])>(&pids, &opts, None, None, None, None);
+            let reply = self.tokenizer.decode(&gen[pids.len().min(gen.len())..], true).trim().to_string();
+            last_reply = reply.clone();
+
+            if let Some(code) = extract_python_code(&reply) {
+                let vr = verify_python_code(&code, None, 2500);
+                last_code = Some(code.clone());
+                let ok = vr.ok;
+                let err_line = vr.stderr.lines().last().unwrap_or("").to_string();
+                last_vr = vr;
+                if ok {
+                    let _ = self.somatic.apply_eureka(0.65);
+                    self.endocrine.state = self.somatic.to_emotion_6d();
+                    if let Ok(mut b) = self.brain.lock() {
+                        b.ingest(&format!("py_verified_{turn_seed}"), &format!("{task} — {code}"));
+                    }
+                    let emb = self.brain.lock().map(|b| b.embed_text(&code)).unwrap_or_default();
+                    let _ = self.memory.add_episode(
+                        task,
+                        format!("neural_python_ok(attempt={})", attempt + 1),
+                        &code,
+                        1.0,
+                        self.endocrine.state,
+                        true,
+                        false,
+                        1.0,
+                        Some(emb),
+                    );
+                    return Ok((last_reply, last_code, last_vr, attempt + 1));
+                }
+                error_feedback = Some(if err_line.is_empty() { "runtime error".into() } else { err_line });
+            } else {
+                error_feedback = Some("выведи рабочий блок кода ```python ... ```".into());
+            }
+        }
+        Ok((last_reply, last_code, last_vr, attempts))
+    }
     fn append_log(&self, c: &CycleLog) {
         let Some(p) = &self.metrics_log_path else { return };
         let rec = json!({

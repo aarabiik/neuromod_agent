@@ -242,7 +242,7 @@ pub fn format_chat_prompt(memory_snippet: Option<&str>, history: &[(String, Stri
     format_somatic_chat_prompt(None, memory_snippet, history, user_msg)
 }
 
-fn tokenize_masked_single_turn(
+pub fn tokenize_masked_single_turn(
     tokenizer: &AgentTokenizer,
     prompt: &str,
     response: &str,

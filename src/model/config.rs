@@ -106,6 +106,27 @@ impl DualWeightConfig {
         }
     }
 
+    /// STEM DualWeight (~19.5M active params, vocab 8192, d_model 384, 8 layers, GQA 6Q/2KV).
+    /// Sized for deep Physics + Python + Russian training on GTX 1060 6GB (~3.5-4.5k tok/s).
+    pub fn stem_20m(vocab_size: usize) -> Self {
+        Self {
+            vocab_size,
+            d_model: 384,
+            n_layers: 8,
+            n_q_heads: 6,
+            n_kv_heads: 2,
+            head_dim: 64,
+            d_ff: 1152,
+            d_expert: 384,
+            max_seq_len: 256,
+            film_hidden_dim: 64,
+            memory_layers: vec![2, 5, 7],
+            fast_weight_layers: vec![2, 4, 6, 7],
+            film_layers: vec![1, 2, 3, 4, 5, 6, 7],
+            expert_layers: vec![4, 6, 7],
+            ..Self::default()
+        }
+    }
     /// Heavy 100M-parameter DualWeight architecture (12 layers, d_model=768, d_ff=2304, GQA 12Q/4KV).
     /// Fits in GTX 1060 6GB VRAM (~2.2 GB FP32 training state) for long-run pretraining on large corpora.
     pub fn scale_100m(vocab_size: usize) -> Self {

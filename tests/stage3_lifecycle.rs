@@ -270,3 +270,49 @@ fn test_python_code_inventor_zero_memorization_and_py312_verify() {
     assert!(rep4.solved && rep4.verified_by_python, "Failed filter-even-squares: {:?}", rep4);
     println!("[Invented #4 Filter Even Squares in {:.1}ms ({} evals)]:\n{}", rep4.elapsed_ms, rep4.candidates_evaluated, rep4.python_code);
 }
+#[test]
+fn test_stem_physics_and_python_corpus_verified_in_py312() {
+    use neuromod_agent::training::physics_curriculum::{
+        curated_physics_python_sft, generate_procedural_physics_python_sft, PHYSICS_ENCYCLOPEDIA_SFT,
+    };
+    use neuromod_agent::training::python_corpus::{
+        curated_python_sft, default_python_stdlib_dir, extract_python_code, load_python_stdlib_chunks,
+        verify_python_code,
+    };
+
+    // 1. Validate DualWeight-Stem20M config & Layer 0 invariant
+    let cfg = DualWeightConfig::stem_20m(8192);
+    assert!(cfg.validate().is_ok(), "stem_20m config must be valid");
+    let lm = DualWeightLM::new(cfg, 42).unwrap();
+    let params = lm.trainable_param_count();
+    assert!(params > 18_000_000 && params < 26_000_000, "unexpected stem_20m param count: {params}");
+
+    // 2. Verify every single curated Python + Computational Physics SFT example in real Python 3.12!
+    let mut verified = 0usize;
+    for pair in curated_python_sft().iter().chain(curated_physics_python_sft().iter()) {
+        if let Some(harness) = &pair.verify_assert {
+            let code = extract_python_code(&pair.answer).expect("curated answer must contain python code");
+            let res = verify_python_code(&code, Some(harness), 3000);
+            if res.python_found {
+                assert!(res.ok, "Curated Python failed ({}): {}", pair.prompt, res.stderr);
+                verified += 1;
+            }
+        }
+    }
+    assert!(verified >= 30, "expected >=30 real Python 3.12 verified STEM examples, got {verified}");
+
+    // 3. Sandbox safety check: dangerous imports must be blocked
+    let blocked = verify_python_code("import os\nprint(os.listdir('.'))", None, 1000);
+    assert!(!blocked.ok && blocked.stderr.contains("Safety block"));
+
+    // 4. All-physics encyclopedia & procedural physics+Python generator
+    assert!(PHYSICS_ENCYCLOPEDIA_SFT.len() >= 30);
+    let proc = generate_procedural_physics_python_sft(77, 64);
+    assert_eq!(proc.len(), 64);
+
+    // 5. Real Python 3.12 stdlib loader
+    if let Some(dir) = default_python_stdlib_dir() {
+        let chunks = load_python_stdlib_chunks(&dir, 40);
+        assert!(chunks.len() >= 20, "expected >=20 clean Python stdlib chunks");
+    }
+}

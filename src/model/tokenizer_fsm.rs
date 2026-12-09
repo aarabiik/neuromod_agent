@@ -88,8 +88,8 @@ fn split_pretokens(text: &str) -> Vec<&str> {
                     continue;
                 }
             }
-            // Run of spaces
-            while i < n && bytes[i] == b' ' {
+            // Run of spaces capped at 4 so Python PEP-8 indents ("    ", "        ") share exact tokens
+            while i < n && bytes[i] == b' ' && (i - start) < 4 {
                 i += 1;
             }
             out.push(&text[start..i]);
@@ -107,8 +107,21 @@ fn split_pretokens(text: &str) -> Vec<&str> {
             i += ch.len_utf8();
             out.push(&text[start..i]);
         } else {
-            // Single punctuation / symbol (or short identical run)
-            i += ch.len_utf8();
+            // Preserve common 2-char Python / math / Rust operators as unified pretokens
+            let rb = &bytes[i..];
+            let two_op = rb.len() >= 2
+                && matches!(
+                    (rb[0], rb[1]),
+                    (b'=', b'=') | (b'!', b'=') | (b'<', b'=') | (b'>', b'=')
+                    | (b'/', b'/') | (b'*', b'*') | (b'-', b'>') | (b'+', b'=')
+                    | (b'-', b'=') | (b'*', b'=') | (b'/', b'=') | (b':', b'=')
+                    | (b'<', b'<') | (b'>', b'>')
+                );
+            if two_op {
+                i += 2;
+            } else {
+                i += ch.len_utf8();
+            }
             out.push(&text[start..i]);
         }
     }

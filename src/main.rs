@@ -6,7 +6,7 @@ use neuromod_agent::model::{AgentTokenizer, DualWeightConfig, DualWeightLM, Expe
 use neuromod_agent::nn::{gpu_device_name, set_compute_mode, ComputeMode};
 use neuromod_agent::sandbox::build_default_registry;
 use neuromod_agent::training::{
-    load_saved_model_config, run_full_chat_training, ChatTrainConfig, OntogenesisConfig,
+    load_saved_model_config, run_full_chat_training, run_stem_training, ChatTrainConfig, OntogenesisConfig, StemTrainConfig,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -31,6 +31,9 @@ struct CliArgs {
     cycles: usize,
     awake_per_cycle: usize,
     fatigue_max: f32,
+    max_articles: usize,
+    no_fetch: bool,
+    compact: bool,
 }
 
 fn parse_args() -> CliArgs {
@@ -51,6 +54,9 @@ fn parse_args() -> CliArgs {
         cycles: 3,
         awake_per_cycle: 4,
         fatigue_max: 8.0,
+        max_articles: 1200,
+        no_fetch: false,
+        compact: false,
     };
     let mut i = 2;
     while i < args.len() {
@@ -76,6 +82,9 @@ fn parse_args() -> CliArgs {
             "--cycles" if i + 1 < args.len() => { cli.cycles = args[i + 1].parse().unwrap_or(3); i += 2; }
             "--awake-per-cycle" if i + 1 < args.len() => { cli.awake_per_cycle = args[i + 1].parse().unwrap_or(4); i += 2; }
             "--fatigue-max" if i + 1 < args.len() => { cli.fatigue_max = args[i + 1].parse().unwrap_or(8.0); i += 2; }
+            "--max-articles" if i + 1 < args.len() => { cli.max_articles = args[i + 1].parse().unwrap_or(1200); i += 2; }
+            "--no-fetch" => { cli.no_fetch = true; i += 1; }
+            "--compact" => { cli.compact = true; i += 1; }
             _ => { i += 1; }
         }
     }
@@ -94,9 +103,14 @@ fn resolve_state_dir(cli: &CliArgs) -> PathBuf {
     if let Some(p) = &cli.state_dir {
         return p.clone();
     }
-    // For interactive mode, prefer trained conversational DualWeight-RU checkpoint if present!
-    if cli.command == "interactive" && !cli.small && Path::new("agent_state_chat/checkpoints").exists() {
-        return PathBuf::from("agent_state_chat");
+    // For interactive mode, prefer trained DualWeight-STEM (Physics+Python) if present, else DualWeight-RU!
+    if cli.command == "interactive" && !cli.small {
+        if Path::new("agent_state_stem/checkpoints").exists() {
+            return PathBuf::from("agent_state_stem");
+        }
+        if Path::new("agent_state_chat/checkpoints").exists() {
+            return PathBuf::from("agent_state_chat");
+        }
     }
     PathBuf::from("agent_state")
 }
@@ -255,6 +269,26 @@ fn main() {
             println!("GTX 1060 6GB 100M step: {:.1} ms => {:.0} tok/s (loss {:.4} -> {:.4}) | Chinchilla 2B tokens ETA: {:.1} days",
                 dt * 1000.0, tps, l0, l1, days_2b);
         }
+        "train-stem" => {
+            set_compute_mode(cli.device);
+            let mut scfg = StemTrainConfig::default();
+            if let Some(sd) = cli.state_dir {
+                scfg.state_dir = sd;
+            }
+            scfg.pretrain_steps = cli.pretrain_steps;
+            scfg.sft_steps = cli.sft_steps;
+            if cli.batch_size != 16 {
+                scfg.batch_size = cli.batch_size;
+            }
+            if cli.seq_len != 192 {
+                scfg.seq_len = cli.seq_len;
+            }
+            scfg.target_physics_articles = cli.max_articles;
+            scfg.fetch_physics_wiki = !cli.no_fetch;
+            scfg.compact_model = cli.compact;
+            scfg.resume = cli.resume;
+            run_stem_training(&scfg).expect("STEM (Physics + Python) training failed");
+        }
         "train-chat" => {
             set_compute_mode(cli.device);
             let mut tcfg = ChatTrainConfig::default();
@@ -313,7 +347,7 @@ fn main() {
         "interactive" => {
             let mut orch = build_agent(&cli).expect("Failed building agent");
             println!("neuromod_agent (100% Pure Rust DualWeight + SomaticAffectCore)");
-            println!("Команды: /invent-py <примеры a->b, ...> (изобрести Python-код с нуля), /dream <тема>, /body, /bond, /tool, /sleep, /quit");
+            println!("Команды: /py <задача> (нейросеть пишет Python + проверка в Py3.12), /invent-py <a->b, ...>, /dream <тема>, /body, /bond, /tool, /sleep, /quit");
             let stdin = io::stdin();
             let mut history: Vec<(String, String)> = Vec::new();
             let mut turn_idx = 0u64;
@@ -362,7 +396,26 @@ fn main() {
                 }
 
                 turn_idx += 1;
-                if inp.starts_with("/invent-py") || inp.starts_with("/invent_py") || (inp.contains("->") && inp.contains(',')) {
+                if let Some(py_task) = inp.strip_prefix("/py ") {
+                    match orch.generate_verified_python(py_task.trim(), 3, 15000 + turn_idx * 41) {
+                        Ok((reply, code_opt, vr, attempts)) => {
+                            println!(
+                                "  [DualWeight->Python 3.12: ok={} | попыток={} | {:.1}ms]",
+                                vr.ok, attempts, vr.elapsed_ms
+                            );
+                            println!("  {}", orch.somatic.status_line());
+                            println!("ai[py]> {reply}");
+                            if !vr.ok && !vr.stderr.is_empty() {
+                                println!("  [Python stderr]: {}", vr.stderr.lines().last().unwrap_or(&vr.stderr));
+                            } else if vr.ok && code_opt.is_some() {
+                                println!("  [Python 3.12]: OK (сохранено в память для /sleep)");
+                            }
+                            history.push((inp.to_string(), reply));
+                            if history.len() > 6 { history.drain(..history.len() - 6); }
+                        }
+                        Err(e) => eprintln!("Error: {e}"),
+                    }
+                } else if inp.starts_with("/invent-py") || inp.starts_with("/invent_py") || (inp.contains("->") && inp.contains(',')) {
                     match orch.run_python_invention(inp, 12000 + turn_idx * 53) {
                         Ok(rep) => {
                             println!(
@@ -478,7 +531,7 @@ fn main() {
         }
         _ => {
             println!("neuromod_agent (100% Pure Rust: DualWeight + Vulkan GPU + event_driven_brain)");
-            println!("Usage: neuromod_agent <train-chat|interactive|ontogenesis|autonomous|bench> [options]");
+            println!("Usage: neuromod_agent <train-stem|train-chat|interactive|ontogenesis|autonomous|bench> [options]");
             println!("Options:");
             println!("  --pretrain-steps <N>      Russian pretraining GPU steps (default: 1200)");
             println!("  --sft-steps <N>           Conversational + RAG SFT GPU steps (default: 700)");
