@@ -568,4 +568,13 @@ fn test_human_brain_core_10hz_lif_stdp_rumination_and_thalamic_ignition() {
         ruptured_spikes += a.spike_count;
     }
     assert!(ruptured_spikes > 0, "High cortisol must drive real autonomous rumination spikes on ruptured assemblies");
+
+    // 4. Wilson-Cowan E/I GABA stability: over 300 ticks (30s) after ignition, GABA inhibition prevents epileptic runaway!
+    let ign_before = core.total_ignitions;
+    for _ in 0..300 {
+        let _ = core.step_neural_tick(0.1, &som);
+    }
+    let ign_delta = core.total_ignitions - ign_before;
+    assert!(ign_delta <= 2, "GABA E/I balance must prevent manic runaway ignitions, got {ign_delta} in 30s");
+    assert!(core.gaba_inhibition.is_finite());
 }

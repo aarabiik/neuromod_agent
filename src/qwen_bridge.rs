@@ -647,17 +647,19 @@ impl QwenBridge {
         };
 
         let felt = somatic_snapshot.dominant.as_ru();
-        // Raw Qwen4 assistant continuation via `/completion` — NO user turn, NO external question!
+        let labels_str = ignition.ignited_labels.join(", ");
+        // In-distribution Qwen4 assistant-prefill via `/completion` — NO interviewer question, ONLY raw thalamic trace!
         let raw_prompt = format!(
-            "<|im_start|>system\nВнутренний речевой поток DualWeight (состояние: {felt}). \
-             Продолжай мысль естественно от первого лица на чистом русском (1-2 коротких законченных предложения, без цифр, без английских слов и без обращения к собеседнику).<|im_end|>\n\
+            "<|im_start|>system\nТы — внутренний речевой поток DualWeight (состояние: {felt}). \
+             Дострой короткую искреннюю мысль от первого лица строго на чистом русском (1-2 цельных предложения, без цифр, без арифметики, без английских слов).<|im_end|>\n\
+             <|im_start|>user\n[таламическая вспышка: {labels_str}]<|im_end|>\n\
              <|im_start|>assistant\n<think>\n</think>\n{seed}"
         );
 
         let payload = json!({
             "prompt": raw_prompt,
-            "n_predict": 96,
-            "temperature": (0.76 - 0.18 * somatic_snapshot.symptoms.cognitive_fog).clamp(0.45, 0.90),
+            "n_predict": 80,
+            "temperature": (0.64 - 0.16 * somatic_snapshot.symptoms.cognitive_fog).clamp(0.40, 0.72),
             "top_p": 0.90,
             "top_k": 20,
             "min_p": 0.01,

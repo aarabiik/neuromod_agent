@@ -144,6 +144,8 @@ pub struct HumanBrainCore {
     pub total_stdp_updates: u64,
     pub last_firing_rate_hz: f32,
     pub last_prediction_error: f32,
+    #[serde(default)]
+    pub gaba_inhibition: f32,
     rng: NeuralNoiseRng,
 }
 
@@ -167,6 +169,7 @@ impl HumanBrainCore {
             total_stdp_updates: 0,
             last_firing_rate_hz: 0.0,
             last_prediction_error: 0.0,
+            gaba_inhibition: 0.0,
             rng: NeuralNoiseRng::new(seed),
         }
     }
@@ -187,7 +190,7 @@ impl HumanBrainCore {
             "были", "есть", "очень", "просто", "если", "когда", "тоже", "даже", "только", "уже",
             "еще", "тут", "там", "вот", "нужно", "может", "сейчас", "потом", "через", "всегда",
             "никогда", "пока", "после", "чтобы", "такой", "такая", "такие", "этот", "этого",
-            "который", "которая", "которые", "сегодня", "вчера", "завтра", "дарова", "привет",
+            "который", "которая", "которые", "сегодня", "вчера", "завтра", "дарова", "привет", "объясни", "расскажи", "коротко", "напиши", "помоги", "сделай", "скажи", "покажи", "потому", "значит",
         ];
         let mut out = Vec::new();
         for raw in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -333,24 +336,35 @@ impl HumanBrainCore {
     /// Inject the cortex's own verbalized thought back into `SpikingCortex` (closed thalamocortical loop!).
     pub fn reinject_thought_feedback(&mut self, thought: &str, valence: f32, rupture: f32, dopamine: f32) {
         let concepts = Self::extract_concepts(thought);
-        let ltp_rate = 0.08 + 0.14 * dopamine;
+        let ltp_rate = 0.06 + 0.10 * dopamine;
+        let mut touched = Vec::new();
+        let mut new_added = 0usize;
         for c in &concepts {
-            self.ensure_assembly(c, c, None);
+            if !self.assemblies.contains_key(c) {
+                if new_added >= 2 {
+                    continue;
+                }
+                self.ensure_assembly(c, c, None);
+                new_added += 1;
+            }
             if let Some(a) = self.assemblies.get_mut(c) {
-                a.v = (a.v + 0.35).min(1.2);
-                a.stdp_trace = (a.stdp_trace + 0.45).min(1.5);
-                if valence.abs() > 0.12 {
-                    a.emotional_charge = (a.emotional_charge * 0.75 + valence * 0.35).clamp(-1.0, 1.0);
+                if a.refractory_s <= 0.0 && self.gaba_inhibition < 1.2 {
+                    a.v = (a.v + 0.18).min(0.95);
+                }
+                a.stdp_trace = (a.stdp_trace + 0.28).min(1.2);
+                if valence.abs() > 0.14 {
+                    a.emotional_charge = (a.emotional_charge * 0.78 + valence * 0.30).clamp(-1.0, 1.0);
                 }
                 if rupture > 0.35 {
                     a.ruptured = true;
                 }
+                touched.push(c.clone());
             }
         }
-        for i in 0..concepts.len() {
-            for j in (i + 1)..concepts.len().min(i + 3) {
-                self.strengthen_synapse(&concepts[i], &concepts[j], ltp_rate);
-                self.strengthen_synapse(&concepts[j], &concepts[i], ltp_rate * 0.7);
+        for i in 0..touched.len() {
+            for j in (i + 1)..touched.len().min(i + 3) {
+                self.strengthen_synapse(&touched[i], &touched[j], ltp_rate);
+                self.strengthen_synapse(&touched[j], &touched[i], ltp_rate * 0.65);
             }
         }
     }
@@ -369,11 +383,14 @@ impl HumanBrainCore {
         // Neuromodulated biophysical constants:
         let tau_m = 6.5 - 1.5 * nora; // faster membrane dynamics under arousal
         let leak_factor = (-dt / tau_m.max(1.5)).exp();
-        let adapt_decay = (-dt / 7.5).exp();
+        let adapt_decay = (-dt / 14.0).exp();
         let trace_decay = (-dt / 18.0).exp();
         let syn_gain = 0.52 + 0.45 * dopa + 0.25 * nora;
         let noise_sigma = 0.055 + 0.045 * dopa + 0.03 * cort - 0.025 * sero;
         let ltp_lr = 0.04 + 0.09 * dopa;
+        // GABAergic inhibitory interneuron pool decays with tau = 24s (Wilson-Cowan E/I balance)
+        self.gaba_inhibition *= (-dt / 24.0).exp();
+        let gaba_current = 0.24 * self.gaba_inhibition;
 
         // 1. Collect synaptic currents from assemblies that are currently strongly depolarized / recently active
         let ids: Vec<String> = self.assemblies.keys().cloned().collect();
@@ -416,7 +433,7 @@ impl HumanBrainCore {
                 i_tonic += 0.045 * dopa * a.salience;
             }
 
-            let dv = (i_syn + i_tonic - 0.38 * a.adaptation) * dt + noise;
+            let dv = (i_syn + i_tonic - 0.42 * a.adaptation - gaba_current) * dt + noise;
             a.v = (a.v * leak_factor + dv).clamp(-0.6, 2.2);
 
             // Dynamic spike threshold: cortisol lowers threshold for painful/ruptured nodes; serotonin stabilizes!
@@ -440,6 +457,8 @@ impl HumanBrainCore {
         let mut stdp_updates = 0usize;
         if !spiked_ids.is_empty() {
             self.total_spikes += spiked_ids.len() as u64;
+            // Excitatory spikes recruit GABAergic interneurons proportionally (prevents cortical epilepsy!)
+            self.gaba_inhibition = (self.gaba_inhibition + 0.05 * (spiked_ids.len() as f32)).min(3.5);
             let active_pre: Vec<(String, f32)> = self
                 .assemblies
                 .iter()
@@ -526,7 +545,7 @@ impl HumanBrainCore {
         }
         // Post-ignition global refractory threshold relaxes slowly back toward biological baseline (2.35)
         let base_th = (2.35 - 0.55 * cort - 0.25 * (dopa - 0.5).max(0.0)).clamp(1.65, 2.55);
-        self.ignition_threshold += (base_th - self.ignition_threshold) * (1.0 - (-dt / 32.0).exp());
+        self.ignition_threshold += (base_th - self.ignition_threshold) * (1.0 - (-dt / 48.0).exp());
 
         let mut ignition = None;
         if self.ignition_accumulator >= self.ignition_threshold && self.workspace.len() >= 2 {
@@ -542,13 +561,17 @@ impl HumanBrainCore {
 
             let th_crossed = self.ignition_threshold;
             let energy_now = self.ignition_accumulator;
-            // Global post-ignition hyperpolarization & adaptation (prevents runaway firing without any wall-clock timer!)
+            // Global post-ignition hyperpolarization + strong local habituation (prevents epileptic loops on same cluster
+            // and shifts subsequent spikes organically onto newly associated concepts!)
             self.ignition_accumulator = 0.0;
-            self.ignition_threshold = 4.6;
+            self.ignition_threshold = 6.8;
+            self.gaba_inhibition = (self.gaba_inhibition + 1.55).min(3.5);
             for slot in self.workspace.iter_mut().take(3) {
-                slot.energy *= 0.45;
+                slot.energy *= 0.18;
                 if let Some(a) = self.assemblies.get_mut(&slot.assembly_id) {
-                    a.adaptation = (a.adaptation + 0.7).min(2.2);
+                    a.adaptation = (a.adaptation + 1.65).min(3.0);
+                    a.refractory_s = a.refractory_s.max(7.5);
+                    a.v = -0.35;
                 }
             }
             self.total_ignitions += 1;
