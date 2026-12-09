@@ -21,11 +21,11 @@
   html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; font-size: 15px; line-height: 1.6; overflow: hidden; }
   .app { display: flex; height: 100vh; width: 100vw; }
 
-  /* Minimal sidebar: New Chat + Somatic Params + Shutdown */
-  .sidebar { width: 248px; background: var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 12px; gap: 12px; transition: width 0.16s ease, padding 0.16s ease; flex-shrink: 0; }
+  /* Minimal sidebar: New Chat + Live Somatic Params + Shutdown */
+  .sidebar { width: 256px; background: var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 12px; gap: 12px; transition: width 0.16s ease, padding 0.16s ease; flex-shrink: 0; }
   .sidebar.collapsed { width: 0; padding: 0; overflow: hidden; border-right: none; }
   .brand { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(16,163,127,0.55); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(16,163,127,0.55); transition: transform 0.35s ease, opacity 0.35s ease; }
   .dot.off { background: var(--danger); box-shadow: none; }
   .btn-side { width: 100%; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; font-size: 13.5px; cursor: pointer; text-align: left; transition: background 0.14s; }
   .btn-side:hover { background: var(--surface); }
@@ -34,11 +34,17 @@
   .section-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); padding: 4px 6px 0; }
   .card { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 12px; padding: 12px; font-size: 12.5px; display: flex; flex-direction: column; gap: 8px; }
   .stat-row { display: flex; justify-content: space-between; align-items: center; color: var(--muted); }
-  .stat-row strong { color: var(--text); font-weight: 500; }
+  .stat-row strong { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .hr-wrap { display: inline-flex; align-items: center; gap: 6px; }
+  .heart { display: inline-block; color: #f87171; font-size: 11px; animation: beat var(--beat-dur, 0.9s) infinite ease-in-out; }
+  @keyframes beat { 0%, 100% { transform: scale(1); opacity: 0.72; } 22% { transform: scale(1.28); opacity: 1; } 45% { transform: scale(1); opacity: 0.8; } }
   .bar-wrap { display: flex; flex-direction: column; gap: 4px; }
-  .bar-head { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+  .bar-head { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .bar { height: 5px; background: rgba(255,255,255,0.08); border-radius: 99px; overflow: hidden; }
-  .bar > div { height: 100%; border-radius: 99px; transition: width 0.3s ease; }
+  .bar > div { height: 100%; border-radius: 99px; transition: width 0.6s ease; }
+  .thought-box { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 11.5px; line-height: 1.45; color: #b4b4b4; font-style: italic; display: none; }
+  .thought-box.visible { display: block; }
+  .thought-src { font-style: normal; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 3px; }
   .spacer { flex: 1; }
 
   /* Main chat */
@@ -96,7 +102,10 @@
     <div class="section-lbl">Состояние</div>
     <div class="card">
       <div class="stat-row"><span>Эмоция</span><strong id="stEmo">—</strong></div>
-      <div class="stat-row"><span>Пульс</span><strong id="stHr">—</strong></div>
+      <div class="stat-row">
+        <span>Пульс</span>
+        <span class="hr-wrap"><span class="heart" id="stHeart">♥</span><strong id="stHr">—</strong></span>
+      </div>
       <div class="bar-wrap">
         <div class="bar-head"><span>Кортизол</span><span id="stCortTxt">0.00</span></div>
         <div class="bar"><div id="stCortBar" style="width:0%;background:#f87171"></div></div>
@@ -116,6 +125,10 @@
       <div class="bar-wrap">
         <div class="bar-head"><span>Слёзы</span><span id="stTearsTxt">0%</span></div>
         <div class="bar"><div id="stTearsBar" style="width:0%;background:#60a5fa"></div></div>
+      </div>
+      <div class="thought-box" id="thoughtBox">
+        <div class="thought-src" id="thoughtSrc">В мыслях</div>
+        <div id="thoughtTxt"></div>
       </div>
     </div>
 
@@ -159,6 +172,7 @@ const input = $('input');
 const sendBtn = $('sendBtn');
 let busy = false;
 let serverAlive = true;
+let vitalsSource = null;
 
 $('toggleSidebar').addEventListener('click', () => $('sidebar').classList.toggle('collapsed'));
 
@@ -191,7 +205,9 @@ function renderMarkdown(text, pyVerified) {
       if (!trimmed) continue;
       for (const para of trimmed.split(/\n{2,}/)) {
         const p = document.createElement('p');
-        p.innerHTML = escapeHtml(para).replace(/`([^`]+)`/g, '<code class="inline">$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        p.innerHTML = escapeHtml(para)
+          .replace(/`([^`]+)`/g, '<code class="inline">$1</code>')
+          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
         frag.appendChild(p);
       }
     }
@@ -231,7 +247,17 @@ function updateStatusUI(st) {
   if (!st.somatic) return;
   const s = st.somatic;
   $('stEmo').textContent = s.emotion;
-  $('stHr').textContent = `${Math.round(s.heart_rate)} уд/м`;
+  const hr = Math.round(s.heart_rate);
+  $('stHr').textContent = `${hr} уд/м`;
+  $('stHeart').style.setProperty('--beat-dur', `${(60 / Math.max(50, hr)).toFixed(2)}s`);
+
+  // Subtle breathing glow on alive status dot synced with real breath_phase!
+  if (typeof s.breath_phase === 'number' && serverAlive) {
+    const breath = 0.5 + 0.5 * Math.sin(s.breath_phase);
+    $('statusDot').style.opacity = (0.65 + 0.35 * breath).toFixed(2);
+    $('statusDot').style.transform = `scale(${(0.92 + 0.18 * breath).toFixed(2)})`;
+  }
+
   $('stCortTxt').textContent = s.cortisol.toFixed(2);
   $('stCortBar').style.width = `${Math.min(100, Math.round(s.cortisol * 100))}%`;
   const dopa = typeof s.dopamine === 'number' ? s.dopamine : 0.5;
@@ -243,12 +269,35 @@ function updateStatusUI(st) {
   $('stFogTxt').textContent = `${fog}%`; $('stFogBar').style.width = `${fog}%`;
   $('stFreezeTxt').textContent = `${frz}%`; $('stFreezeBar').style.width = `${frz}%`;
   $('stTearsTxt').textContent = `${trs}%`; $('stTearsBar').style.width = `${trs}%`;
+
+  if (s.thought && s.thought.trim().length > 0) {
+    $('thoughtBox').classList.add('visible');
+    $('thoughtSrc').textContent = s.thought_source === 'тишина' ? 'В мыслях • тишина' : 'В мыслях';
+    $('thoughtTxt').textContent = s.thought;
+  }
 }
 
-async function fetchStatus() {
+function connectLiveVitals() {
+  if (vitalsSource) { try { vitalsSource.close(); } catch {} }
+  vitalsSource = new EventSource('/api/vitals-stream');
+  vitalsSource.addEventListener('vitals', (ev) => {
+    if (!serverAlive) return;
+    try { updateStatusUI(JSON.parse(ev.data)); } catch {}
+  });
+}
+
+async function restoreHistory() {
   try {
-    const r = await fetch('/api/status');
-    if (r.ok) updateStatusUI(await r.json());
+    const r = await fetch('/api/history');
+    if (!r.ok) return;
+    const h = await r.json();
+    if (Array.isArray(h.chat_log) && h.chat_log.length > 0) {
+      for (const turn of h.chat_log) {
+        addUserBubble(turn.user);
+        const aiEl = addAiPlaceholder();
+        fillAiMessage(aiEl, { reply: turn.assistant });
+      }
+    }
   } catch {}
 }
 
@@ -327,19 +376,22 @@ $('newChatBtn').addEventListener('click', async () => {
   await fetch('/api/clear', { method: 'POST' });
   chatInner.querySelectorAll('.msg').forEach(m => m.remove());
   if (emptyState) emptyState.style.display = 'block';
-  fetchStatus();
 });
 
 $('shutdownBtn').addEventListener('click', async () => {
   serverAlive = false;
+  if (vitalsSource) { try { vitalsSource.close(); } catch {} }
   $('statusDot').classList.add('off');
+  $('statusDot').style.opacity = '1';
+  $('statusDot').style.transform = 'none';
   try { await fetch('/api/shutdown', { method: 'POST' }); } catch {}
   const aiEl = addAiPlaceholder();
-  fillAiMessage(aiEl, { reply: 'Сервер выключен, память освобождена.' });
+  fillAiMessage(aiEl, { reply: 'Сервер выключен, память сохранена, видеокарта освобождена.' });
   sendBtn.disabled = true;
 });
 
-fetchStatus();
+connectLiveVitals();
+restoreHistory();
 input.focus();
 </script>
 </body>

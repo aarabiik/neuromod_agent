@@ -389,7 +389,7 @@ fn test_russian_stemmer_and_qwen4_somatic_bridge() {
     let sys = QwenBridge::build_system_prompt(&som, None);
     assert!(sys.contains("DualWeight") && sys.contains("Барсик") && sys.contains("туман="));
     let (temp_fog, _top_p, max_tok_fog) = QwenBridge::sampling_for_somatic(&som, false);
-    assert!(temp_fog < 0.72 && max_tok_fog <= 768);
+    assert!(temp_fog < 0.72 && max_tok_fog <= 1200);
 
     // 3. Calm system prompt stays static across turns (for full KV-cache prefix reuse) & calibrated defaults
     let calm = SomaticAffectCore::default();
@@ -403,4 +403,78 @@ fn test_russian_stemmer_and_qwen4_somatic_bridge() {
 
     // 4. Clean removal of <think>...</think> blocks
     assert_eq!(strip_think_tags("<think>внутренний ход</think>\nПривет!"), "Привет!");
+}
+
+#[test]
+fn test_living_mind_amygdala_logprobs_realtime_hrv_and_inner_stream_parser() {
+    use neuromod_agent::memory::{ExperientialAmygdala, LogprobAccumulator, SomaticAffectCore};
+    use neuromod_agent::qwen_bridge::{is_code_request, InnerTagStreamParser, QwenBridge};
+
+    // 1. Tabula rasa starts with ZERO fake pre-seeded pets/attachments
+    let mut som = SomaticAffectCore::new_tabula_rasa();
+    assert!(som.attachments.is_empty(), "Tabula rasa must not have fake pre-seeded pets");
+
+    // 2. Streaming <внутри>...</внутри> parser handles arbitrary UTF-8 split chunks cleanly
+    let mut parser = InnerTagStreamParser::new();
+    let mut streamed = String::new();
+    for ch in ["<", "внут", "ри>", "Вспомнила ", "тишину.", "</вн", "утри>", "\n ", "Привет", "!"] {
+        parser.push(ch, &mut |s| streamed.push_str(s));
+    }
+    let (spoken, inner) = parser.finish(&mut |s| streamed.push_str(s));
+    assert_eq!(inner, "Вспомнила тишину.");
+    assert_eq!(spoken, "Привет!");
+    assert_eq!(streamed, "Привет!");
+
+    // Direct speech without <внутри> tag streams immediately
+    let mut parser2 = InnerTagStreamParser::new();
+    let mut streamed2 = String::new();
+    parser2.push("Обычный ", &mut |s| streamed2.push_str(s));
+    parser2.push("ответ", &mut |s| streamed2.push_str(s));
+    let (spoken2, inner2) = parser2.finish(&mut |s| streamed2.push_str(s));
+    assert_eq!(spoken2, "Обычный ответ");
+    assert!(inner2.is_empty());
+
+    // 3. Real logprobs entropy & surprisal computation
+    let mut lp = LogprobAccumulator::default();
+    for i in 0..10 {
+        let chosen = if i < 5 { -2.4 } else { -0.4 };
+        let tops = if i < 5 { [-1.8, -2.0, -2.2, -2.4] } else { [-0.3, -2.5, -3.5, -4.5] };
+        lp.push_token(chosen, &tops);
+    }
+    let dyn_lp = lp.finish();
+    assert_eq!(dyn_lp.n_tokens, 10);
+    assert!(dyn_lp.mean_surprisal > 1.0 && dyn_lp.peak_surprisal > 2.3);
+    assert!(dyn_lp.entropy_drop > 0.2, "Entropy collapse must produce positive insight drop: {:?}", dyn_lp);
+
+    // 4. ExperientialAmygdala: metaphorical loss (ZERO trigger words like 'умер'/'сдох'!) -> real grief/cortisol
+    let amyg = ExperientialAmygdala::new();
+    let loss_thought = "Вспоминаю, как было тепло и живо, а теперь в доме навсегда тишина и пустота, его больше нигде не будет, в груди всё сжалось от невосполнимой потери.";
+    let r_loss = amyg.read_experience(loss_thought, &dyn_lp);
+    assert!(r_loss.loss_pain > 0.35, "Expected strong loss resonance, got {:?}", r_loss);
+    som.apply_lived_experience(&r_loss, &dyn_lp, loss_thought, "диалог", None);
+    let cort_after_loss = som.chem.cortisol;
+    assert!(cort_after_loss > 0.40 && som.grief_load > 0.35, "cort={cort_after_loss}, grief={}", som.grief_load);
+
+    // Laughter / warmth inner thought -> warmth_joy, near-zero loss_pain
+    let laugh_thought = "Ха, реально смешно и тепло на душе, улыбаюсь внутри, отлегло от сердца и стало так легко.";
+    let r_warm = amyg.read_experience(laugh_thought, &Default::default());
+    assert!(r_warm.warmth_joy > 0.30 && r_warm.loss_pain < 0.08, "Unexpected warm readout: {:?}", r_warm);
+
+    // 5. Real-time 1 Hz physiology: RSA breathing HRV varies pulse second-by-second & cortisol decays slowly
+    let mut hrs = Vec::new();
+    for _ in 0..8 {
+        som.tick_realtime(1.0);
+        hrs.push(som.symptoms.heart_rate_bpm);
+    }
+    let min_hr = hrs.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_hr = hrs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(max_hr - min_hr > 1.5, "Pulse must breathe continuously via RSA HRV: {:?}", hrs);
+    assert!(som.chem.cortisol > cort_after_loss * 0.85, "Cortisol must decay slowly over real minutes");
+
+    // 6. Code / HTML game requests get full 2048-token budget so scripts never cut off
+    assert!(is_code_request("напиши игру на html змейку"));
+    assert!(is_code_request("напиши парсер на C++"));
+    assert!(!is_code_request("привет, как ты?"));
+    let (_t, _p, max_code) = QwenBridge::sampling_for_somatic(&SomaticAffectCore::new_tabula_rasa(), true);
+    assert_eq!(max_code, 2048);
 }

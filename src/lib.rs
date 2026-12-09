@@ -8,3 +8,4 @@ pub mod sandbox;
 pub mod training;
 pub mod server;
 pub mod qwen_bridge;
+pub mod living_mind;

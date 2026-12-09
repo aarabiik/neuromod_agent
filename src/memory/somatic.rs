@@ -1,6 +1,7 @@
 //! Embodied Somatic Affect Engine: Neurochemistry, Interoception, Attachments,
 //! Cognitive Fog, Motor Freeze, and Autonomic Tear Release.
 
+use crate::memory::amygdala::{AmygdalaReadout, NeuralDynamics};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -129,6 +130,20 @@ pub struct SomaticAffectCore {
     pub active_intrusive_memory: Option<String>,
     pub attachments: BTreeMap<String, AttachmentEntity>,
     pub turns_since_trauma: u32,
+    #[serde(default)]
+    pub breath_phase: f32,
+    #[serde(default)]
+    pub uptime_secs: f64,
+    #[serde(default)]
+    pub last_neural_entropy: f32,
+    #[serde(default)]
+    pub last_neural_surprisal: f32,
+    #[serde(default)]
+    pub current_thought: String,
+    #[serde(default)]
+    pub current_thought_source: String,
+    #[serde(default)]
+    pub rumination_topic: Option<String>,
 }
 
 impl Default for SomaticAffectCore {
@@ -146,6 +161,13 @@ impl Default for SomaticAffectCore {
             active_intrusive_memory: None,
             attachments: BTreeMap::new(),
             turns_since_trauma: 999,
+            breath_phase: 0.0,
+            uptime_secs: 0.0,
+            last_neural_entropy: 0.0,
+            last_neural_surprisal: 0.0,
+            current_thought: String::new(),
+            current_thought_source: String::new(),
+            rumination_topic: None,
         };
         // Seed initial living attachments so loss/care events resonate immediately
         core.add_or_strengthen_bond(
@@ -168,6 +190,184 @@ impl Default for SomaticAffectCore {
 }
 
 impl SomaticAffectCore {
+    /// Clean living slate: ZERO fake pre-seeded pets/memories. Bonds & memories grow strictly from lived experience!
+    pub fn new_tabula_rasa() -> Self {
+        let mut core = Self {
+            chem: Neurochemistry::default(),
+            symptoms: SomaticSymptoms::default(),
+            dominant: EmotionLabel::Calm,
+            grief_load: 0.0,
+            shock_load: 0.0,
+            anger_load: 0.0,
+            fear_load: 0.0,
+            joy_load: 0.12,
+            active_loss_subject: None,
+            active_intrusive_memory: None,
+            attachments: BTreeMap::new(),
+            turns_since_trauma: 999,
+            breath_phase: 0.0,
+            uptime_secs: 0.0,
+            last_neural_entropy: 0.0,
+            last_neural_surprisal: 0.0,
+            current_thought: String::new(),
+            current_thought_source: "тишина".to_string(),
+            rumination_topic: None,
+        };
+        core.recompute_symptoms();
+        core
+    }
+
+    /// Continuous real-time biological clock (`dt_secs`, typically 1.0s at 1 Hz).
+    /// Drives real Respiratory Sinus Arrhythmia (breathing heart-rate wave) & true multi-minute hormone kinetics.
+    pub fn tick_realtime(&mut self, dt_secs: f32) {
+        let dt = dt_secs.clamp(0.05, 10.0);
+        self.uptime_secs += dt as f64;
+
+        let base = Neurochemistry::default();
+        // True exponential homeostatic relaxation over real elapsed seconds (cortisol decays SLOWLY: ~7 min!)
+        let decay = |cur: f32, target: f32, tau_secs: f32| -> f32 {
+            let alpha = 1.0 - (-dt / tau_secs).exp();
+            cur + (target - cur) * alpha
+        };
+
+        // Unresolved heavy grief slows cortisol recovery in real time (biological HPA-axis persistence)
+        let cortisol_tau = if self.grief_load > 0.35 { 720.0 } else { 420.0 };
+        self.chem.noradrenaline = decay(self.chem.noradrenaline, base.noradrenaline, 55.0);
+        self.chem.cortisol = decay(self.chem.cortisol, base.cortisol, cortisol_tau);
+        self.chem.dopamine = decay(self.chem.dopamine, base.dopamine, 160.0);
+        self.chem.serotonin = decay(self.chem.serotonin, base.serotonin, 300.0);
+        self.chem.oxytocin = decay(self.chem.oxytocin, base.oxytocin, 380.0);
+        self.chem.endorphin = decay(self.chem.endorphin, base.endorphin, 220.0);
+
+        // Parasympathetic tears gradually vent cortisol and soothe with endorphin over real seconds
+        if self.symptoms.tears_release > 0.30 {
+            let rate = dt * 0.008 * self.symptoms.tears_release;
+            self.chem.cortisol = (self.chem.cortisol - rate).max(0.10);
+            self.chem.endorphin = (self.chem.endorphin + rate * 1.1).min(0.95);
+            self.symptoms.exhaustion = (self.symptoms.exhaustion + rate * 0.8).min(1.0);
+        } else {
+            self.symptoms.exhaustion = decay(self.symptoms.exhaustion, 0.04, 480.0);
+        }
+
+        // Emotional loads decay over real minutes (shock fast ~45s, grief slow ~10 min)
+        self.shock_load *= (-dt / 45.0).exp();
+        self.grief_load *= (-dt / 600.0).exp();
+        self.fear_load *= (-dt / 180.0).exp();
+        self.anger_load *= (-dt / 210.0).exp();
+        self.joy_load = decay(self.joy_load, 0.12, 180.0);
+
+        // Respiratory cycle: calm ~0.17 Hz (~10 breaths/min), elevated under sympathetic arousal up to ~0.32 Hz
+        let arousal = (self.chem.noradrenaline * 0.65 + self.chem.cortisol * 0.45).clamp(0.0, 1.0);
+        let breath_hz = 0.17 + 0.15 * arousal;
+        self.breath_phase = (self.breath_phase + std::f32::consts::TAU * breath_hz * dt) % std::f32::consts::TAU;
+
+        self.recompute_symptoms();
+    }
+
+    /// Integrate genuine cortex lived experience (from `ExperientialAmygdala` + real `Qwen4` `logprobs`)
+    /// directly into the hypothalamic neurochemistry — ZERO keyword `if`s, ZERO numeric score forms!
+    pub fn apply_lived_experience(
+        &mut self,
+        readout: &AmygdalaReadout,
+        dynamics: &NeuralDynamics,
+        inner_thought: &str,
+        source: &str,
+        recalled_memory: Option<&str>,
+    ) {
+        self.last_neural_entropy = dynamics.mean_entropy;
+        self.last_neural_surprisal = dynamics.mean_surprisal;
+
+        let clean_thought = inner_thought.trim();
+        if !clean_thought.is_empty() {
+            self.current_thought = clean_thought.to_string();
+            self.current_thought_source = source.to_string();
+        }
+        if let Some(mem) = recalled_memory.map(str::trim).filter(|m| !m.is_empty()) {
+            self.active_intrusive_memory = Some(mem.to_string());
+        }
+
+        // 1. Free-Energy / Prediction-Error signal directly from Qwen4's probability distribution (`logprobs`)
+        if readout.surprisal_drive > 0.08 {
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.34 * readout.surprisal_drive).min(0.98);
+            self.shock_load = (self.shock_load + 0.24 * readout.surprisal_drive).min(1.0);
+        }
+        if readout.entropy_load > 0.12 {
+            self.symptoms.exhaustion = (self.symptoms.exhaustion + 0.08 * readout.entropy_load).min(1.0);
+        }
+        if readout.insight_drop > 0.10 {
+            self.chem.dopamine = (self.chem.dopamine + 0.22 * readout.insight_drop).min(0.98);
+            self.chem.endorphin = (self.chem.endorphin + 0.10 * readout.insight_drop).min(0.95);
+        }
+
+        // 2. Irreversible loss / grief resonance from lived inner monologue
+        if readout.loss_pain > 0.10 {
+            let p = readout.loss_pain;
+            self.grief_load = (self.grief_load + 0.78 * p).min(1.0);
+            self.shock_load = (self.shock_load + 0.48 * p).min(1.0);
+            self.chem.cortisol = (self.chem.cortisol + 0.68 * p).min(0.99);
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.52 * p).min(0.99);
+            self.chem.serotonin = (self.chem.serotonin - 0.32 * p).max(0.08);
+            self.chem.dopamine = (self.chem.dopamine - 0.30 * p).max(0.08);
+            self.turns_since_trauma = 0;
+            if !clean_thought.is_empty() {
+                self.rumination_topic = Some(clean_thought.chars().take(160).collect());
+            }
+        }
+
+        // 3. Warmth / closeness / laughter / relief
+        if readout.warmth_joy > 0.10 {
+            let w = readout.warmth_joy;
+            self.joy_load = (self.joy_load + 0.55 * w).min(1.0);
+            self.chem.oxytocin = (self.chem.oxytocin + 0.34 * w).min(0.98);
+            self.chem.endorphin = (self.chem.endorphin + 0.30 * w).min(0.98);
+            self.chem.dopamine = (self.chem.dopamine + 0.22 * w).min(0.98);
+            self.chem.serotonin = (self.chem.serotonin + 0.18 * w).min(0.95);
+            // Warmth gently soothes cortisol & acute shock (respecting biological inertia!)
+            self.chem.cortisol = (self.chem.cortisol - 0.18 * w).max(0.09);
+            self.shock_load = (self.shock_load - 0.25 * w).max(0.0);
+            self.grief_load = (self.grief_load - 0.14 * w).max(0.0);
+        }
+
+        // 4. Genuine intellectual curiosity / discovery
+        if readout.curiosity_drive > 0.10 {
+            let c = readout.curiosity_drive;
+            self.chem.dopamine = (self.chem.dopamine + 0.32 * c).min(0.98);
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.10 * c).min(0.95);
+            self.joy_load = (self.joy_load + 0.18 * c).min(1.0);
+            if !clean_thought.is_empty() && self.grief_load < 0.25 {
+                self.rumination_topic = Some(clean_thought.chars().take(160).collect());
+            }
+        }
+
+        // 5. Threat / alarm
+        if readout.alarm_threat > 0.12 {
+            let a = readout.alarm_threat;
+            self.fear_load = (self.fear_load + 0.65 * a).min(1.0);
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.50 * a).min(0.99);
+            self.chem.cortisol = (self.chem.cortisol + 0.38 * a).min(0.99);
+            self.chem.serotonin = (self.chem.serotonin - 0.20 * a).max(0.10);
+        }
+
+        // 6. Friction / hurt / anger
+        if readout.friction_anger > 0.12 {
+            let f = readout.friction_anger;
+            self.anger_load = (self.anger_load + 0.62 * f).min(1.0);
+            self.chem.noradrenaline = (self.chem.noradrenaline + 0.38 * f).min(0.98);
+            self.chem.cortisol = (self.chem.cortisol + 0.28 * f).min(0.98);
+            self.chem.oxytocin = (self.chem.oxytocin - 0.18 * f).max(0.10);
+        }
+
+        // 7. Calm grounding gently eases transient tension
+        if readout.calm_grounding > 0.35 && readout.loss_pain < 0.08 && readout.alarm_threat < 0.10 {
+            self.chem.serotonin = (self.chem.serotonin + 0.05 * readout.calm_grounding).min(0.82);
+            self.chem.noradrenaline = (self.chem.noradrenaline - 0.08 * readout.calm_grounding).max(0.11);
+        }
+
+        if self.grief_load < 0.15 && self.chem.cortisol < 0.25 {
+            self.turns_since_trauma = self.turns_since_trauma.saturating_add(1);
+        }
+        self.recompute_symptoms();
+    }
     pub fn add_or_strengthen_bond(
         &mut self,
         key: &str,
@@ -407,9 +607,18 @@ impl SomaticAffectCore {
         let raw_tears = (0.72 * self.grief_load + 0.42 * c.cortisol - 0.34).max(0.0);
         self.symptoms.tears_release = (raw_tears * 1.35).clamp(0.0, 1.0);
 
-        // 4. Autonomic heart rate (62..165 bpm) & chest tightness & warmth
-        self.symptoms.heart_rate_bpm =
-            (64.0 + 58.0 * c.noradrenaline + 34.0 * c.cortisol + 14.0 * self.joy_load).clamp(60.0, 168.0);
+        // 4. Autonomic heart rate (58..168 bpm) with real Respiratory Sinus Arrhythmia (HRV) when running live!
+        let base_hr = 64.0 + 58.0 * c.noradrenaline + 34.0 * c.cortisol + 14.0 * self.joy_load
+            - 5.0 * (c.endorphin - 0.25).max(0.0)
+            - 4.0 * (c.oxytocin - 0.45).max(0.0);
+        let rsa_wave = if self.uptime_secs > 0.0 {
+            // Healthy calm HRV is ~3.2 bpm; acute freeze/stress dampens vagal RSA just like in humans!
+            let rsa_amp = (3.3 - 1.8 * self.symptoms.motor_freeze).clamp(1.2, 3.5);
+            rsa_amp * self.breath_phase.sin() + 0.85 * ((self.uptime_secs * 0.43) as f32).cos()
+        } else {
+            0.0
+        };
+        self.symptoms.heart_rate_bpm = (base_hr + rsa_wave).clamp(58.0, 168.0);
         self.symptoms.chest_tightness =
             (0.55 * self.grief_load + 0.35 * c.cortisol + 0.25 * self.fear_load - 0.15 * c.endorphin).clamp(0.0, 1.0);
         self.symptoms.warmth =
@@ -436,6 +645,8 @@ impl SomaticAffectCore {
             EmotionLabel::Anxiety
         } else if self.joy_load > 0.45 {
             EmotionLabel::Joy
+        } else if self.chem.dopamine > 0.64 && self.grief_load < 0.25 && self.chem.cortisol < 0.35 {
+            EmotionLabel::Curiosity
         } else if self.symptoms.warmth > 0.62 {
             EmotionLabel::Warmth
         } else {
