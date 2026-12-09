@@ -2,6 +2,7 @@
 //! Strictly bound to `127.0.0.1`, started on-demand only, and cleanly stops on `POST /api/shutdown` or Ctrl+C.
 
 use crate::loop_engine::{AgentOrchestrator, ImaginationEngine};
+use crate::qwen_bridge::QwenBridge;
 use crate::nn::{set_compute_mode, ComputeMode};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -10,10 +11,11 @@ use std::time::{Duration, Instant};
 
 const CHAT_HTML: &str = include_str!("ui/chat.html");
 
-fn status_json(orch: &AgentOrchestrator) -> Value {
+fn status_json(orch: &AgentOrchestrator, engine_name: &str) -> Value {
     let (kb_docs, kb_synapses) = orch.brain.lock().map(|b| b.stats()).unwrap_or((0, 0));
     let mem_stats = orch.memory.count_stats();
     json!({
+        "engine": engine_name,
         "params": orch.model.trainable_param_count(),
         "d_model": orch.model.config.d_model,
         "n_layers": orch.model.config.n_layers,
@@ -76,17 +78,27 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
 }
 
 /// Bind and serve the minimalist ChatGPT-style UI on `127.0.0.1:<port>` (CPU-only, 0 MB VRAM).
-pub fn run_web_server(orch: AgentOrchestrator, port: u16) -> Result<(), String> {
+pub fn run_web_server(orch: AgentOrchestrator, port: u16, qwen: Option<QwenBridge>) -> Result<(), String> {
     set_compute_mode(ComputeMode::Cpu);
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).map_err(|e| format!("Failed to bind {addr}: {e}"))?;
-    println!("[DualWeight UI] Running on http://{addr} (CPU-only, 0 MB GPU VRAM)");
-    println!("[DualWeight UI] Press Ctrl+C or click 'Выключить сервер' in the sidebar to stop cleanly.");
-    serve_on_listener(listener, orch)
+    if qwen.is_some() {
+        println!("[DualWeight x Qwen4 UI] Running on http://{addr} (Qwen4-35B-A3B Vulkan+SSD + Rust SomaticAffectCore)");
+    } else {
+        println!("[DualWeight UI] Running on http://{addr} (CPU-only, 0 MB GPU VRAM)");
+    }
+    println!("[DualWeight UI] Press Ctrl+C or click 'Выключить' in the sidebar to stop cleanly.");
+    serve_on_listener_with_qwen(listener, orch, qwen)
 }
 
-/// Serve HTTP requests on an already-bound `TcpListener` until `POST /api/shutdown`.
-pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> Result<(), String> {
+/// Serve HTTP requests on an already-bound `TcpListener` until `POST /api/shutdown` (native DualWeight).
+pub fn serve_on_listener(listener: TcpListener, orch: AgentOrchestrator) -> Result<(), String> {
+    serve_on_listener_with_qwen(listener, orch, None)
+}
+
+/// Serve HTTP requests using optional Qwen4Bridge governed by Rust SomaticAffectCore + RustBrain.
+pub fn serve_on_listener_with_qwen(listener: TcpListener, mut orch: AgentOrchestrator, mut qwen: Option<QwenBridge>) -> Result<(), String> {
+    let engine_name = if qwen.is_some() { "DualWeight × Qwen4" } else { "DualWeight" };
     let mut history: Vec<(String, String)> = Vec::new();
     let mut turn_idx = 0u64;
 
@@ -99,12 +111,12 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                 write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", CHAT_HTML.as_bytes());
             }
             ("GET", "/api/status") => {
-                let payload = status_json(&orch).to_string();
+                let payload = status_json(&orch, engine_name).to_string();
                 write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
             }
             ("POST", "/api/clear") => {
                 history.clear();
-                let payload = json!({ "ok": true, "status": status_json(&orch) }).to_string();
+                let payload = json!({ "ok": true, "status": status_json(&orch, engine_name) }).to_string();
                 write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
             }
             ("POST", "/api/sleep") => {
@@ -116,7 +128,7 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                 let payload = json!({
                     "reply": reply,
                     "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
-                    "status": status_json(&orch),
+                    "status": status_json(&orch, engine_name),
                 })
                 .to_string();
                 write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
@@ -131,7 +143,7 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                     orch.somatic.add_or_strengthen_bond(name, name, "близкое", 0.92, mem);
                     format!("Привязанность сформирована: '{name}' (связь=100%).")
                 };
-                let payload = json!({ "reply": reply, "status": status_json(&orch) }).to_string();
+                let payload = json!({ "reply": reply, "status": status_json(&orch, engine_name) }).to_string();
                 write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
             }
             ("POST", "/api/chat") => {
@@ -139,7 +151,7 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                 let raw_msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
                 let req_mode = v.get("mode").and_then(|x| x.as_str()).unwrap_or("chat");
                 if raw_msg.is_empty() {
-                    let payload = json!({ "reply": "", "status": status_json(&orch) }).to_string();
+                    let payload = json!({ "reply": "", "status": status_json(&orch, engine_name) }).to_string();
                     write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
                     continue;
                 }
@@ -162,7 +174,7 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                         Ok(l) => format!("Отдохнул и закрепил память ({}).", l.decision.reason),
                         Err(e) => format!("Ошибка сна: {e}"),
                     };
-                    let payload = json!({ "reply": reply, "status": status_json(&orch) }).to_string();
+                    let payload = json!({ "reply": reply, "status": status_json(&orch, engine_name) }).to_string();
                     write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
                     continue;
                 }
@@ -173,7 +185,7 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                     if !name.is_empty() {
                         orch.somatic.add_or_strengthen_bond(name, name, "близкое", 0.92, mem);
                     }
-                    let payload = json!({ "reply": format!("Запомнил привязанность: {name}."), "status": status_json(&orch) }).to_string();
+                    let payload = json!({ "reply": format!("Запомнил привязанность: {name}."), "status": status_json(&orch, engine_name) }).to_string();
                     write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
                     continue;
                 }
@@ -191,6 +203,26 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                 };
 
                 let resp_val = match eff_mode {
+                    "py" if qwen.is_some() => match qwen.as_ref().unwrap().chat_verified_python(&text, &history, &mut orch.somatic, &orch.brain, 3) {
+                        Ok((reply, vr, attempts)) => {
+                            orch.endocrine.state = orch.somatic.to_emotion_6d();
+                            let mut out = reply;
+                            if !vr.ok && !vr.stderr.is_empty() {
+                                let err_line = vr.stderr.lines().last().unwrap_or(&vr.stderr);
+                                out.push_str(&format!("\n\nОшибка Python 3.12: `{err_line}`"));
+                            }
+                            history.push((raw_msg, out.clone()));
+                            if history.len() > 8 { history.drain(..history.len() - 8); }
+                            json!({
+                                "reply": out,
+                                "tag": format!("py • попыток: {attempts}"),
+                                "verified": vr.ok,
+                                "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                                "status": status_json(&orch, engine_name),
+                            })
+                        }
+                        Err(e) => json!({ "reply": format!("Ошибка Qwen4: {e}"), "status": status_json(&orch, engine_name) }),
+                    },
                     "py" => match orch.generate_verified_python(&text, 3, 15000 + turn_idx * 41) {
                         Ok((reply, _code, vr, attempts)) => {
                             let mut out = reply;
@@ -205,10 +237,10 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                                 "tag": format!("py • попыток: {attempts}"),
                                 "verified": vr.ok,
                                 "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
-                                "status": status_json(&orch),
+                                "status": status_json(&orch, engine_name),
                             })
                         }
-                        Err(e) => json!({ "reply": format!("Ошибка: {e}"), "tag": "error", "status": status_json(&orch) }),
+                        Err(e) => json!({ "reply": format!("Ошибка: {e}"), "tag": "error", "status": status_json(&orch, engine_name) }),
                     },
                     "invent" => match orch.run_python_invention(&text, 12000 + turn_idx * 53) {
                         Ok(rep) => {
@@ -223,16 +255,40 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                                 "verified": rep.solved && rep.verified_by_python,
                                 "extra_badge": format!("поколений: {}, программ: {}", rep.generations, rep.candidates_evaluated),
                                 "elapsed_ms": rep.elapsed_ms,
-                                "status": status_json(&orch),
+                                "status": status_json(&orch, engine_name),
                             })
                         }
                         Err(e) => json!({
                             "reply": format!("Укажи примеры вида `1->1, 2->5, 3->14, 4->30`.\nДеталь: {e}"),
                             "tag": "invent-py",
                             "verified": false,
-                            "status": status_json(&orch),
+                            "status": status_json(&orch, engine_name),
                         }),
                     },
+                    "dream" if qwen.is_some() => {
+                        let emo = orch.somatic.dominant.as_ru().to_string();
+                        let concepts = orch.brain.lock().map(|b| b.divergent_associations(&text, &emo, 9001 + turn_idx * 37, 2)).unwrap_or_default();
+                        let hint = if concepts.len() >= 2 {
+                            format!("{text}\n(Опирайся на неожиданный синтез понятий из твоей памяти: {} + {}, рассуждай нестандартно и глубоко.)", concepts[0], concepts[1])
+                        } else {
+                            text.clone()
+                        };
+                        match qwen.as_ref().unwrap().chat_turn(&hint, &history, &mut orch.somatic, &orch.brain) {
+                            Ok((reply, used_mem)) => {
+                                let _ = orch.somatic.apply_eureka(0.65);
+                                orch.endocrine.state = orch.somatic.to_emotion_6d();
+                                history.push((raw_msg, reply.clone()));
+                                if history.len() > 8 { history.drain(..history.len() - 8); }
+                                json!({
+                                    "reply": reply,
+                                    "used_memory": used_mem,
+                                    "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                                    "status": status_json(&orch, engine_name),
+                                })
+                            }
+                            Err(e) => json!({ "reply": format!("Ошибка Qwen4: {e}"), "status": status_json(&orch, engine_name) }),
+                        }
+                    }
                     "dream" => match orch.run_invention(&text, 9001 + turn_idx * 37) {
                         Ok(inv) => {
                             history.push((raw_msg, inv.text.clone()));
@@ -242,10 +298,24 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                                 "tag": format!("идея • {}", inv.emotion),
                                 "extra_badge": format!("{} + {} • новизна {:.0}%", inv.concepts.0, inv.concepts.1, inv.novelty * 100.0),
                                 "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
-                                "status": status_json(&orch),
+                                "status": status_json(&orch, engine_name),
                             })
                         }
-                        Err(e) => json!({ "reply": format!("Ошибка воображения: {e}"), "tag": "error", "status": status_json(&orch) }),
+                        Err(e) => json!({ "reply": format!("Ошибка воображения: {e}"), "tag": "error", "status": status_json(&orch, engine_name) }),
+                    },
+                    _ if qwen.is_some() => match qwen.as_ref().unwrap().chat_turn(&text, &history, &mut orch.somatic, &orch.brain) {
+                        Ok((reply, used_mem)) => {
+                            orch.endocrine.state = orch.somatic.to_emotion_6d();
+                            history.push((raw_msg, reply.clone()));
+                            if history.len() > 8 { history.drain(..history.len() - 8); }
+                            json!({
+                                "reply": reply,
+                                "used_memory": used_mem,
+                                "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                                "status": status_json(&orch, engine_name),
+                            })
+                        }
+                        Err(e) => json!({ "reply": format!("Ошибка Qwen4: {e}"), "status": status_json(&orch, engine_name) }),
                     },
                     _ => match orch.run_chat_turn_streaming(&text, &history, 777 + turn_idx * 17, |_| {}) {
                         Ok((reply, used_mem, _should_sleep)) => {
@@ -256,10 +326,10 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                                 "tag": if used_mem { "ai+mem" } else { "ai" },
                                 "used_memory": used_mem,
                                 "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
-                                "status": status_json(&orch),
+                                "status": status_json(&orch, engine_name),
                             })
                         }
-                        Err(e) => json!({ "reply": format!("Ошибка генерации: {e}"), "tag": "error", "status": status_json(&orch) }),
+                        Err(e) => json!({ "reply": format!("Ошибка генерации: {e}"), "tag": "error", "status": status_json(&orch, engine_name) }),
                     },
                 };
 
@@ -269,6 +339,7 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
             ("POST", "/api/shutdown") => {
                 let payload = json!({ "ok": true, "message": "shutting down" }).to_string();
                 write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+                if let Some(ref mut qb) = qwen { qb.shutdown(); }
                 println!("[DualWeight UI] Clean shutdown requested via UI. Exiting.");
                 break;
             }
@@ -277,5 +348,6 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
             }
         }
     }
+    if let Some(ref mut qb) = qwen { qb.shutdown(); }
     Ok(())
 }

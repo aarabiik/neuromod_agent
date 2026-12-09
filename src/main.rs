@@ -35,6 +35,9 @@ struct CliArgs {
     no_fetch: bool,
     compact: bool,
     port: u16,
+    qwen4: bool,
+    cpu_moe: usize,
+    ctx_size: usize,
 }
 
 fn parse_args() -> CliArgs {
@@ -59,6 +62,9 @@ fn parse_args() -> CliArgs {
         no_fetch: false,
         compact: false,
         port: 8765,
+        qwen4: false,
+        cpu_moe: 36,
+        ctx_size: 4096,
     };
     let mut i = 2;
     while i < args.len() {
@@ -88,6 +94,9 @@ fn parse_args() -> CliArgs {
             "--no-fetch" => { cli.no_fetch = true; i += 1; }
             "--compact" => { cli.compact = true; i += 1; }
             "--port" if i + 1 < args.len() => { cli.port = args[i + 1].parse().unwrap_or(8765); i += 2; }
+            "--qwen4" => { cli.qwen4 = true; i += 1; }
+            "--cpu-moe" if i + 1 < args.len() => { cli.cpu_moe = args[i + 1].parse().unwrap_or(36); i += 2; }
+            "--ctx" if i + 1 < args.len() => { cli.ctx_size = args[i + 1].parse().unwrap_or(4096); i += 2; }
             _ => { i += 1; }
         }
     }
@@ -348,11 +357,18 @@ fn main() {
             }
         }
         "serve" => {
-            // Strictly on-demand CPU-only local web UI (0 MB GPU VRAM, never stays resident)
             let mut serve_cli = cli;
             serve_cli.device = ComputeMode::Cpu;
             let orch = build_agent(&serve_cli).expect("Failed building agent for web UI");
-            neuromod_agent::server::run_web_server(orch, serve_cli.port).expect("Web UI server failed");
+            let qwen = if serve_cli.qwen4 {
+                let mut qcfg = neuromod_agent::qwen_bridge::QwenConfig::default();
+                qcfg.n_cpu_moe = serve_cli.cpu_moe;
+                qcfg.ctx_size = serve_cli.ctx_size;
+                Some(neuromod_agent::qwen_bridge::QwenBridge::start(qcfg).expect("Failed to start Qwen4-35B-A3B"))
+            } else {
+                None
+            };
+            neuromod_agent::server::run_web_server(orch, serve_cli.port, qwen).expect("Web UI server failed");
         }
         "interactive" => {
             let mut orch = build_agent(&cli).expect("Failed building agent");

@@ -363,3 +363,34 @@ fn test_minimal_web_ui_server_endpoints_and_clean_shutdown() {
     handle.join().expect("server thread must exit cleanly after /api/shutdown");
     let _ = fs::remove_dir_all(&root);
 }
+#[test]
+fn test_russian_stemmer_and_qwen4_somatic_bridge() {
+    use neuromod_agent::memory::SomaticAffectCore;
+    use neuromod_agent::qwen_bridge::{strip_think_tags, QwenBridge};
+    use neuromod_agent::training::chat_trainer::ru_stem;
+    use neuromod_agent::training::pick_memory_for_query;
+
+    // 1. Russian stemmer properly matches inflected physics forms
+    assert_eq!(ru_stem("квантового"), ru_stem("квантовый"));
+    assert_eq!(ru_stem("компьютера"), ru_stem("компьютер"));
+    assert_eq!(ru_stem("физике"), ru_stem("физика"));
+
+    let mut brain = BrainBridge::new(64, 128, 42);
+    brain.ingest("core_qc", "Квантовый компьютер — вычислительное устройство на кубитах и квантовых вентилях.");
+    let hit = pick_memory_for_query(&brain, "объясни суть квантового компьютера");
+    assert!(hit.as_deref().unwrap_or("").contains("Квантовый компьютер"), "hit={hit:?}");
+    let hit2 = pick_memory_for_query(&brain, "квантовый компьютер чо это");
+    assert!(hit2.as_deref().unwrap_or("").contains("Квантовый компьютер"), "hit2={hit2:?}");
+
+    // 2. QwenBridge strips Alibaba identity & injects live SomaticAffectCore state and modulates sampling
+    let mut som = SomaticAffectCore::default();
+    som.add_or_strengthen_bond("Барсик", "Барсик", "кот", 0.95, Some("мурлыкал у окна"));
+    let _ = som.process_input("у меня умер кот Барсик");
+    let sys = QwenBridge::build_system_prompt(&som, None);
+    assert!(sys.contains("DualWeight") && sys.contains("Барсик") && sys.contains("туман="));
+    let (temp_fog, _top_p, max_tok_fog) = QwenBridge::sampling_for_somatic(&som, false);
+    assert!(temp_fog < 0.72 && max_tok_fog <= 768);
+
+    // 3. Clean removal of <think>...</think> blocks
+    assert_eq!(strip_think_tags("<think>внутренний ход</think>\nПривет!"), "Привет!");
+}

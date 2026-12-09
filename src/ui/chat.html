@@ -127,7 +127,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <button class="icon-btn" id="toggleSidebar" title="Меню">☰</button>
-        <div class="model-title">DualWeight</div>
+        <div class="model-title" id="modelTitle">DualWeight</div>
       </div>
     </header>
 
@@ -226,7 +226,9 @@ function fillAiMessage(el, data) {
 }
 
 function updateStatusUI(st) {
-  if (!st || !st.somatic) return;
+  if (!st) return;
+  if (st.engine) $('modelTitle').textContent = st.engine;
+  if (!st.somatic) return;
   const s = st.somatic;
   $('stEmo').textContent = s.emotion;
   $('stHr').textContent = `${Math.round(s.heart_rate)} уд/м`;

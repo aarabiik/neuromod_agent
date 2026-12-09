@@ -370,15 +370,26 @@ pub fn run_full_chat_training(cfg: &ChatTrainConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn ru_stem(w: &str) -> String {
-    let chars: Vec<char> = w.chars().collect();
-    if chars.len() >= 7 {
-        chars[..chars.len() - 2].iter().collect()
-    } else if chars.len() >= 5 {
-        chars[..chars.len() - 1].iter().collect()
-    } else {
-        w.to_string()
+pub fn ru_stem(w: &str) -> String {
+    let lc = w.to_lowercase().replace('ё', "е");
+    let char_len = lc.chars().count();
+    if char_len < 5 {
+        return lc;
     }
+    // Strip common Russian case/adjective/verb inflections so "квантового"=="квантовый", "компьютера"=="компьютер"
+    const SUFFIXES: &[&str] = &[
+        "иями", "ями", "ами", "ого", "его", "ому", "ему", "ыми", "ими", "ее", "ие", "ые", "ое",
+        "ей", "ий", "ый", "ой", "ем", "им", "ым", "ом", "ая", "яя", "ую", "юю", "ах", "ях",
+        "ов", "ев", "ам", "ям", "ом", "ем", "ую", "а", "я", "о", "е", "у", "ю", "ы", "и", "ь",
+    ];
+    for &suf in SUFFIXES {
+        if let Some(stem) = lc.strip_suffix(suf) {
+            if stem.chars().count() >= 4 {
+                return stem.to_string();
+            }
+        }
+    }
+    lc
 }
 
 /// Surgical relevance & title-priority filter for RustBrain memory injection during chat.
@@ -412,7 +423,7 @@ pub fn pick_memory_for_query(brain: &BrainBridge, query: &str) -> Option<String>
         "ты", "вы", "мы", "он", "она", "оно", "они", "его", "ее", "их", "меня", "мой", "моя", "мое", "мои",
         "наш", "ваш", "свой", "своя", "свои", "было", "будет", "были", "очень", "просто", "лучше", "хуже",
         "какой", "какая", "какие", "этом", "этого", "этой", "того", "если", "чтобы", "нибудь", "короче",
-        "давай", "хочу", "хочешь", "могу", "может", "круто", "классно", "хорошо", "нормально",
+        "давай", "хочу", "хочешь", "могу", "может", "круто", "классно", "хорошо", "нормально", "чо", "че", "ваще", "суть", "типа", "разбираешься", "шаришь", "умеешь", "любишь",
     ];
     let mut clean_q: Vec<String> = trimmed
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '+')
