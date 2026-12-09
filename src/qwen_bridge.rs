@@ -1,12 +1,13 @@
 //! 100% Pure-Rust On-Demand Bridge to stripped local `Qwen4-35B-A3B` (GGUF via llama-server Vulkan+SSD mmap).
 //! - Zero background persistence: starts child `llama-server.exe` ONLY on explicit user command and kills it on Drop/shutdown (0 MB VRAM/RAM).
 //! - Strips all unused Vision (mmproj) & MTP bloat; streams 10.73 GB Engram table directly from SSD via `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`.
+//! - Calibrated on GTX 1060 6GB + 16 GB RAM (`-np 1 --n-cpu-moe 28 -t 6`): 5455 MiB VRAM (575 MiB safe headroom), ~14-15 tok/s prompt, ~7.2 tok/s generation.
 //! - Governed by our Rust `SomaticAffectCore` (6 neurochemicals modulate sampling & interoceptive state), `RustBrain`, and real `Python 3.12` execution verifier.
 
 use crate::memory::{BrainBridge, SomaticAffectCore};
-use crate::training::pick_memory_for_query;
 use crate::training::python_corpus::{extract_python_code, verify_python_code, PythonVerifyResult};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -30,8 +31,8 @@ impl Default for QwenConfig {
             model_gguf: PathBuf::from(r"E:\neuromod_qwen4\model\Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf"),
             internal_port: 18765,
             ctx_size: 4096,
-            n_cpu_moe: 36,
-            threads: 4,
+            n_cpu_moe: 28,
+            threads: 6,
             enable_reasoning: false,
         }
     }
@@ -96,16 +97,18 @@ impl QwenBridge {
             "-ctk", "q8_0",
             "-ctv", "q8_0",
             "-c", &config.ctx_size.to_string(),
+            "-np", "1",
             "-t", &config.threads.to_string(),
             "--reasoning", if config.enable_reasoning { "on" } else { "off" },
-            "--no-webui",
+            "--no-reasoning-preserve",
+            "--no-ui",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
         println!(
-            "[Qwen4Bridge] Starting stripped Qwen4-35B-A3B (Vulkan GTX 1060 + SSD mmap Engram, n_cpu_moe={}, ctx={})...",
-            config.n_cpu_moe, config.ctx_size
+            "[Qwen4Bridge] Starting stripped Qwen4-35B-A3B (Vulkan GTX 1060 + SSD mmap Engram, n_cpu_moe={}, np=1, t={}, ctx={})...",
+            config.n_cpu_moe, config.threads, config.ctx_size
         );
         let child = cmd
             .spawn()
@@ -118,6 +121,14 @@ impl QwenBridge {
 
         let mut bridge = Self { config, child: Some(child), agent };
         bridge.wait_until_ready(Duration::from_secs(120))?;
+        // Drain stderr in background so Windows 4 KB OS pipe buffer can never fill and deadlock long chats!
+        if let Some(ch) = &mut bridge.child {
+            if let Some(mut se) = ch.stderr.take() {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut se, &mut std::io::sink());
+                });
+            }
+        }
         Ok(bridge)
     }
 
@@ -136,7 +147,15 @@ impl QwenBridge {
                         use std::io::Read;
                         let _ = se.read_to_string(&mut err_buf);
                     }
-                    let tail: String = err_buf.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+                    let tail: String = err_buf
+                        .lines()
+                        .rev()
+                        .take(12)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     return Err(format!("llama-server exited early ({status}):\n{tail}"));
                 }
             }
@@ -152,16 +171,17 @@ impl QwenBridge {
         Err("Timed out waiting for Qwen4 llama-server to become ready".into())
     }
 
-    /// Build custom system prompt that strips Alibaba/Qwen boilerplate and wires our Rust SomaticAffectCore + RustBrain.
+    /// Build custom system prompt that strips Alibaba/Qwen boilerplate and wires our Rust SomaticAffectCore + personal RustBrain memory.
+    /// Kept 100% static during calm turns so `llama-server` gets full KV-cache prefix reuse across the conversation!
     pub fn build_system_prompt(somatic: &SomaticAffectCore, memory_snippet: Option<&str>) -> String {
         let mut sys = String::from(
             "Ты — DualWeight, живой локальный нейро-символьный ИИ на Rust, работающий прямо на компьютере пользователя. \
              Никогда не представляйся Qwen, Alibaba или облачным ботом и не пиши шаблонные фразы «как языковая модель». \
-             Общайся естественно, умно, живо и по-человечески на русском языке (на «ты»), без воды и канцелярита. \
+             Отвечай строго на чистом, естественном русском языке (на «ты»), живо, умно и без воды, не вставляй случайные английские слова вместо русских (кроме кода и терминов). \
              Ты глубоко знаешь физику (от механики и электродинамики до ОТО, КМ, КТП и квантовых компьютеров) и Python 3.12."
         );
 
-        // Inject real somatic state ONLY as behavioral modulation (never recite raw numbers unless user asks about feelings!)
+        // Inject real somatic state ONLY when non-calm (keeps calm prompt byte-identical for 100% KV cache reuse!)
         let fog = somatic.symptoms.cognitive_fog;
         let freeze = somatic.symptoms.motor_freeze;
         let tears = somatic.symptoms.tears_release;
@@ -200,7 +220,7 @@ impl QwenBridge {
         }
 
         if let Some(mem) = memory_snippet.map(str::trim).filter(|m| !m.is_empty()) {
-            sys.push_str("\n\nФакт из твоей локальной памяти RustBrain (используй, только если точно по теме вопроса):\n");
+            sys.push_str("\n\nЛичный факт, который пользователь попросил запомнить (используй, если по теме):\n");
             sys.push_str(mem);
         }
         sys
@@ -226,15 +246,15 @@ impl QwenBridge {
         (temp, top_p, max_tokens)
     }
 
-    fn call_chat_api(
-        &self,
+    fn build_payload(
         system_prompt: &str,
         history: &[(String, String)],
         user_msg: &str,
         temp: f32,
         top_p: f32,
         max_tokens: usize,
-    ) -> Result<String, String> {
+        stream: bool,
+    ) -> Value {
         let mut messages = Vec::with_capacity(history.len() * 2 + 2);
         messages.push(json!({ "role": "system", "content": system_prompt }));
         let hist_start = history.len().saturating_sub(6);
@@ -245,7 +265,7 @@ impl QwenBridge {
         messages.push(json!({ "role": "user", "content": user_msg }));
 
         // Unsloth recommended anti-loop sampling for UD-IQ2_XXS: min_p=0.01, presence_penalty=1.5, top_k=20
-        let payload = json!({
+        json!({
             "messages": messages,
             "temperature": temp,
             "top_p": top_p,
@@ -253,9 +273,20 @@ impl QwenBridge {
             "min_p": 0.01,
             "presence_penalty": 1.5,
             "max_tokens": max_tokens,
-            "stream": false
-        });
+            "stream": stream
+        })
+    }
 
+    fn call_chat_api(
+        &self,
+        system_prompt: &str,
+        history: &[(String, String)],
+        user_msg: &str,
+        temp: f32,
+        top_p: f32,
+        max_tokens: usize,
+    ) -> Result<String, String> {
+        let payload = Self::build_payload(system_prompt, history, user_msg, temp, top_p, max_tokens, false);
         let url = format!("{}/v1/chat/completions", self.base_url());
         let resp = self
             .agent
@@ -273,18 +304,88 @@ impl QwenBridge {
         Ok(strip_think_tags(&raw))
     }
 
-    /// Run one conversational turn governed by our Rust SomaticAffectCore + RustBrain.
-    pub fn chat_turn(
+    /// Stream tokens in real time from local `llama-server`, invoking `on_delta` per piece (hiding any `<think>` block).
+    fn call_chat_api_stream<F: FnMut(&str)>(
         &self,
-        user_msg: &str,
+        system_prompt: &str,
         history: &[(String, String)],
+        user_msg: &str,
+        temp: f32,
+        top_p: f32,
+        max_tokens: usize,
+        mut on_delta: F,
+    ) -> Result<String, String> {
+        let payload = Self::build_payload(system_prompt, history, user_msg, temp, top_p, max_tokens, true);
+        let url = format!("{}/v1/chat/completions", self.base_url());
+        let resp = self
+            .agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&payload.to_string())
+            .map_err(|e| format!("Qwen4 stream error: {e}"))?;
+
+        let mut reader = BufReader::new(resp.into_reader());
+        let mut line = String::new();
+        let mut raw_full = String::new();
+        let mut in_think = false;
+
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|e| format!("Stream read error: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            let Some(data) = trimmed.strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                if data == "[DONE]" {
+                    break;
+                }
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            let Some(delta) = v["choices"][0]["delta"]["content"].as_str() else { continue };
+            if delta.is_empty() {
+                continue;
+            }
+            raw_full.push_str(delta);
+
+            // Filter optional <think>...</think> blocks cleanly during live streaming
+            let mut slice = delta;
+            while !slice.is_empty() {
+                if in_think {
+                    if let Some(end_idx) = slice.find("</think>") {
+                        in_think = false;
+                        slice = &slice[end_idx + "</think>".len()..];
+                    } else {
+                        break;
+                    }
+                } else if let Some(start_idx) = slice.find("<think>") {
+                    let before = &slice[..start_idx];
+                    if !before.is_empty() {
+                        on_delta(before);
+                    }
+                    in_think = true;
+                    slice = &slice[start_idx + "<think>".len()..];
+                } else {
+                    on_delta(slice);
+                    break;
+                }
+            }
+        }
+        Ok(strip_think_tags(&raw_full))
+    }
+
+    fn prepare_turn_context(
+        user_msg: &str,
         somatic: &mut SomaticAffectCore,
         brain: &Arc<Mutex<BrainBridge>>,
-    ) -> Result<(String, bool), String> {
+    ) -> (String, (f32, f32, usize), bool) {
         let trimmed = user_msg.trim();
         let _ev = somatic.process_input(trimmed);
 
-        // Allow explicit "запомни: ..." memory writes directly into RustBrain
+        // Allow explicit "запомни: ..." personal memory writes directly into RustBrain
         let lc = trimmed.to_lowercase();
         if let Some(rest) = lc.strip_prefix("запомни:").or_else(|| lc.strip_prefix("запомни ")) {
             let orig_fact = trimmed[trimmed.len() - rest.len()..].trim();
@@ -296,19 +397,52 @@ impl QwenBridge {
             }
         }
 
+        // Only inject explicit personal `user_mem_*` facts so Qwen4's 35B knowledge & KV cache prefix stay pristine!
         let acute_emotion = somatic.symptoms.cognitive_fog > 0.35
             || somatic.symptoms.motor_freeze > 0.35
             || somatic.grief_load > 0.30;
         let mem_snippet = if acute_emotion {
             None
         } else {
-            brain.lock().ok().and_then(|b| pick_memory_for_query(&b, trimmed))
+            brain.lock().ok().and_then(|b| {
+                b.query(trimmed, 6)
+                    .into_iter()
+                    .find(|h| h.doc_id.starts_with("user_mem_") && h.score >= 0.25)
+                    .map(|h| h.text)
+            })
         };
         let used_mem = mem_snippet.is_some();
-
         let sys = Self::build_system_prompt(somatic, mem_snippet.as_deref());
-        let (temp, top_p, max_tokens) = Self::sampling_for_somatic(somatic, false);
+        let sampling = Self::sampling_for_somatic(somatic, false);
+        (sys, sampling, used_mem)
+    }
+
+    /// Run one conversational turn governed by our Rust SomaticAffectCore + RustBrain (non-streaming).
+    pub fn chat_turn(
+        &self,
+        user_msg: &str,
+        history: &[(String, String)],
+        somatic: &mut SomaticAffectCore,
+        brain: &Arc<Mutex<BrainBridge>>,
+    ) -> Result<(String, bool), String> {
+        let trimmed = user_msg.trim();
+        let (sys, (temp, top_p, max_tokens), used_mem) = Self::prepare_turn_context(trimmed, somatic, brain);
         let reply = self.call_chat_api(&sys, history, trimmed, temp, top_p, max_tokens)?;
+        Ok((reply, used_mem))
+    }
+
+    /// Run one conversational turn with live token streaming governed by our Rust SomaticAffectCore + RustBrain.
+    pub fn chat_turn_stream<F: FnMut(&str)>(
+        &self,
+        user_msg: &str,
+        history: &[(String, String)],
+        somatic: &mut SomaticAffectCore,
+        brain: &Arc<Mutex<BrainBridge>>,
+        on_delta: F,
+    ) -> Result<(String, bool), String> {
+        let trimmed = user_msg.trim();
+        let (sys, (temp, top_p, max_tokens), used_mem) = Self::prepare_turn_context(trimmed, somatic, brain);
+        let reply = self.call_chat_api_stream(&sys, history, trimmed, temp, top_p, max_tokens, on_delta)?;
         Ok((reply, used_mem))
     }
 

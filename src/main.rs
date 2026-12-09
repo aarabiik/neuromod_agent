@@ -36,7 +36,7 @@ struct CliArgs {
     compact: bool,
     port: u16,
     qwen4: bool,
-    cpu_moe: usize,
+    cpu_moe: Option<usize>,
     ctx_size: usize,
 }
 
@@ -63,7 +63,7 @@ fn parse_args() -> CliArgs {
         compact: false,
         port: 8765,
         qwen4: false,
-        cpu_moe: 36,
+        cpu_moe: None,
         ctx_size: 4096,
     };
     let mut i = 2;
@@ -95,7 +95,7 @@ fn parse_args() -> CliArgs {
             "--compact" => { cli.compact = true; i += 1; }
             "--port" if i + 1 < args.len() => { cli.port = args[i + 1].parse().unwrap_or(8765); i += 2; }
             "--qwen4" => { cli.qwen4 = true; i += 1; }
-            "--cpu-moe" if i + 1 < args.len() => { cli.cpu_moe = args[i + 1].parse().unwrap_or(36); i += 2; }
+            "--cpu-moe" if i + 1 < args.len() => { cli.cpu_moe = args[i + 1].parse().ok(); i += 2; }
             "--ctx" if i + 1 < args.len() => { cli.ctx_size = args[i + 1].parse().unwrap_or(4096); i += 2; }
             _ => { i += 1; }
         }
@@ -362,7 +362,7 @@ fn main() {
             let orch = build_agent(&serve_cli).expect("Failed building agent for web UI");
             let qwen = if serve_cli.qwen4 {
                 let mut qcfg = neuromod_agent::qwen_bridge::QwenConfig::default();
-                qcfg.n_cpu_moe = serve_cli.cpu_moe;
+                if let Some(m) = serve_cli.cpu_moe { qcfg.n_cpu_moe = m; }
                 qcfg.ctx_size = serve_cli.ctx_size;
                 Some(neuromod_agent::qwen_bridge::QwenBridge::start(qcfg).expect("Failed to start Qwen4-35B-A3B"))
             } else {

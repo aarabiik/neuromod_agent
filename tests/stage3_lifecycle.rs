@@ -391,6 +391,16 @@ fn test_russian_stemmer_and_qwen4_somatic_bridge() {
     let (temp_fog, _top_p, max_tok_fog) = QwenBridge::sampling_for_somatic(&som, false);
     assert!(temp_fog < 0.72 && max_tok_fog <= 768);
 
-    // 3. Clean removal of <think>...</think> blocks
+    // 3. Calm system prompt stays static across turns (for full KV-cache prefix reuse) & calibrated defaults
+    let calm = SomaticAffectCore::default();
+    let s_calm_a = QwenBridge::build_system_prompt(&calm, None);
+    let s_calm_b = QwenBridge::build_system_prompt(&calm, None);
+    assert_eq!(s_calm_a, s_calm_b);
+    assert!(!s_calm_a.contains("туман="));
+    let qcfg = neuromod_agent::qwen_bridge::QwenConfig::default();
+    assert_eq!(qcfg.n_cpu_moe, 28);
+    assert_eq!(qcfg.threads, 6);
+
+    // 4. Clean removal of <think>...</think> blocks
     assert_eq!(strip_think_tags("<think>внутренний ход</think>\nПривет!"), "Привет!");
 }
