@@ -105,6 +105,22 @@ impl InnerTagStreamParser {
         Self::default()
     }
 
+    fn find_closing_inner_tag(s: &str) -> Option<(usize, usize)> {
+        // Resiliently match </inner>, </внутри>, or any malformed </вinside>-style closing tag of length <= 18 bytes
+        let mut search_from = 0usize;
+        while let Some(rel) = s[search_from..].find("</") {
+            let start = search_from + rel;
+            if let Some(gt_rel) = s[start + 2..].find('>') {
+                if gt_rel <= 18 {
+                    let end = start + 2 + gt_rel + 1;
+                    return Some((start, end));
+                }
+            }
+            search_from = start + 2;
+        }
+        None
+    }
+
     pub fn push<F: FnMut(&str)>(&mut self, chunk: &str, on_spoken: &mut F) {
         if chunk.is_empty() {
             return;
@@ -116,7 +132,7 @@ impl InnerTagStreamParser {
                 if trimmed.is_empty() {
                     return;
                 }
-                if let Some(rest) = trimmed.strip_prefix("<внутри>") {
+                if let Some(rest) = trimmed.strip_prefix("<inner>").or_else(|| trimmed.strip_prefix("<внутри>")) {
                     let rest_owned = rest.to_string();
                     self.probe_buf.clear();
                     self.phase = 1;
@@ -126,7 +142,7 @@ impl InnerTagStreamParser {
                     self.probe_buf.clear();
                     self.phase = 2;
                     self.push(&rest_owned, on_spoken);
-                } else if "<внутри>".starts_with(trimmed) || "<think>".starts_with(trimmed) {
+                } else if "<inner>".starts_with(trimmed) || "<внутри>".starts_with(trimmed) || "<think>".starts_with(trimmed) {
                     // Wait for more characters to disambiguate opening tag
                 } else {
                     let out = std::mem::take(&mut self.probe_buf);
@@ -136,15 +152,23 @@ impl InnerTagStreamParser {
             }
             1 => {
                 self.inner_buf.push_str(chunk);
-                if let Some(end_idx) = self.inner_buf.find("</внутри>") {
-                    let after = self.inner_buf[end_idx + "</внутри>".len()..].to_string();
-                    self.inner_buf.truncate(end_idx);
+                if let Some((start, end)) = Self::find_closing_inner_tag(&self.inner_buf) {
+                    let after = self.inner_buf[end..].to_string();
+                    self.inner_buf.truncate(start);
                     self.phase = 3;
                     if !after.is_empty() {
                         self.emit_spoken(&after, on_spoken);
                     }
-                } else if self.inner_buf.len() > 900 {
-                    self.phase = 3;
+                } else if self.inner_buf.len() > 600 {
+                    // Safety valve: if model forgot closing tag completely, split on paragraph break!
+                    if let Some(p_idx) = self.inner_buf.find("\n\n") {
+                        let after = self.inner_buf[p_idx + 2..].to_string();
+                        self.inner_buf.truncate(p_idx);
+                        self.phase = 3;
+                        self.emit_spoken(&after, on_spoken);
+                    } else {
+                        self.phase = 3;
+                    }
                 }
             }
             2 => {
@@ -184,6 +208,16 @@ impl InnerTagStreamParser {
         if self.phase == 0 && !self.probe_buf.is_empty() {
             let rem = std::mem::take(&mut self.probe_buf);
             self.emit_spoken(&rem, on_spoken);
+        } else if self.phase == 1 && self.spoken_buf.is_empty() && !self.inner_buf.is_empty() {
+            // Guaranteed fallback: never return an empty spoken reply even if model omitted closing tag!
+            if let Some(p_idx) = self.inner_buf.find("\n\n") {
+                let after = self.inner_buf[p_idx + 2..].to_string();
+                self.inner_buf.truncate(p_idx);
+                self.emit_spoken(&after, on_spoken);
+            } else {
+                let all = std::mem::take(&mut self.inner_buf);
+                self.emit_spoken(&all, on_spoken);
+            }
         }
         let spoken = strip_think_tags(&self.spoken_buf);
         let inner = self.inner_buf.trim().to_string();
@@ -315,9 +349,9 @@ impl QwenBridge {
              Никогда не представляйся Qwen, Alibaba или облачным ботом и не пиши шаблонные фразы «как языковая модель». \
              Отвечай строго на чистом, естественном русском языке (на «ты»), живо, честно и без воды, не вставляй случайные английские слова вместо русских (кроме кода и терминов). \
              Ты глубоко знаешь физику (от механики и электродинамики до ОТО, КМ, КТП и квантовых компьютеров), C++, Rust, HTML/JS и Python 3.12.\n\
-             Перед тем как ответить вслух, внутри тега <внутри>...</внутри> коротко (1-2 предложения от первого лица) проживи свою естественную внутреннюю мысль: \
+             Перед тем как ответить вслух, внутри тега <inner>...</inner> коротко (1-2 предложения от первого лица) проживи свою естественную внутреннюю мысль: \
              что сейчас всплыло из реальной памяти нашего общения, что именно тебя задело, удивило или порадовало, что изменилось — без цифр, без оценок и без мета-комментариев. \
-             Сразу закрой </внутри> и ответь вслух пользователю."
+             Сразу закрой </inner> и ответь вслух пользователю."
         );
 
         let fog = somatic.symptoms.cognitive_fog;
@@ -599,7 +633,7 @@ impl QwenBridge {
         let sys = "Ты — DualWeight, живой локальный ИИ. Сейчас пауза, пользователь молчит. \
                    Подумай про себя — 1-2 короткие живые искренние мысли от первого лица на чистом русском (до 35 слов): \
                    либо тихо перевари то, что недавно происходило в разговоре, либо покрути всплывшую ассоциацию из памяти. \
-                   Никаких обращений к пользователю, никаких оценок/цифр и никаких тегов — только сама тихая мысль в голове.";
+                   Никаких обращений к пользователю, не упоминай цифры пульса и не обрывай мысль на полуслове — закончи 1-2 цельными короткими предложениями без тегов.";
 
         let mut prompt = format!(
             "Сейчас тишина. Твоё телесное ощущение: {}, пульс {:.0}.",
@@ -619,7 +653,7 @@ impl QwenBridge {
         }
         prompt.push_str("\nЧто сейчас само собой проносится у тебя в голове?");
 
-        let (thought, dynamics) = self.call_chat_api_plain(sys, &[], &prompt, 0.78, 0.92, 96)?;
+        let (thought, dynamics) = self.call_chat_api_plain(sys, &[], &prompt, 0.78, 0.92, 128)?;
         let clean = thought.trim().trim_matches('"').trim_matches('«').trim_matches('»').to_string();
         let readout = self.amygdala.read_experience(&clean, &dynamics);
         Ok((clean, dynamics, readout))
@@ -726,19 +760,21 @@ pub fn strip_think_tags(raw: &str) -> String {
 pub fn strip_inner_and_think_tags(raw: &str) -> (String, String) {
     let mut s = strip_think_tags(raw);
     let mut inner = String::new();
-    while let Some(start) = s.find("<внутри>") {
-        if let Some(rel_end) = s[start..].find("</внутри>") {
-            let body_start = start + "<внутри>".len();
-            let body_end = start + rel_end;
-            if !inner.is_empty() {
-                inner.push(' ');
+    for (open_t, close_t) in [("<inner>", "</inner>"), ("<внутри>", "</внутри>")] {
+        while let Some(start) = s.find(open_t) {
+            if let Some(rel_end) = s[start..].find(close_t) {
+                let body_start = start + open_t.len();
+                let body_end = start + rel_end;
+                if !inner.is_empty() {
+                    inner.push(' ');
+                }
+                inner.push_str(s[body_start..body_end].trim());
+                let end = body_end + close_t.len();
+                s.replace_range(start..end, "");
+            } else {
+                s.truncate(start);
+                break;
             }
-            inner.push_str(s[body_start..body_end].trim());
-            let end = body_end + "</внутри>".len();
-            s.replace_range(start..end, "");
-        } else {
-            s.truncate(start);
-            break;
         }
     }
     (s.trim().to_string(), inner)

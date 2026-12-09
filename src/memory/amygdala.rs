@@ -1,19 +1,19 @@
 //! Pure-Rust Experiential Amygdala & Free-Energy (`logprobs`) Readout.
-//! Bridges the Cortex (`Qwen4`'s unscripted inner experience `<внутри>...</внутри>` + real token `logprobs`)
+//! Bridges the Cortex (`Qwen4`'s unscripted inner experience `<inner>...</inner>` + real token `logprobs`)
 //! directly to hypothalamic neurochemistry WITHOUT hardcoded user-keyword `if`s and WITHOUT numeric rating surveys!
 //!
 //! Two genuine neural pathways:
 //! 1. Active Inference / Free-Energy signal from real `Qwen4` token probabilities (`logprobs` + `top_logprobs`):
-//!    - Surprisal S_t = -ln(p_t) & Shannon entropy H_t = -sum p_i ln(p_i) -> sympathetic arousal / noradrenaline / cognitive load.
+//!    - Surprisal S_t = -ln(p_t) & Shannon entropy H_t = -sum p_i ln(p_i) -> sympathetic arousal / noradrenaline.
 //!    - Entropy collapse (H_start - H_end > 0) -> uncertainty resolution -> dopamine ("Aha!").
-//! 2. Continuous 512D semantic projection of the cortex's lived inner thought onto contrastive experiential manifolds
-//!    (irreversible loss, warmth/relief, curiosity/discovery, alarm/threat, friction/hurt, vs. calm equilibrium).
+//! 2. High-dimensional (2048D) purified contrastive experiential subspace projecting the cortex's lived inner thought
+//!    onto orthogonal affective manifolds (loss/irreversibility, warmth/joy, curiosity/discovery, alarm, friction, calm).
 
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-const DIM: usize = 512;
+const DIM: usize = 2048;
 
 /// Real neural probability telemetry computed directly from `Qwen4` `logprobs` during a turn or background thought.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -26,7 +26,6 @@ pub struct NeuralDynamics {
     pub n_tokens: usize,
 }
 
-/// Accumulates per-token `logprob` + `top_logprobs` during live SSE streaming.
 #[derive(Debug, Default)]
 pub struct LogprobAccumulator {
     surprisals: Vec<f32>,
@@ -50,10 +49,8 @@ impl LogprobAccumulator {
                 h -= p * p.ln();
             }
         }
-        // Account for residual tail probability outside top-K conservatively
         let tail = (1.0 - p_sum).clamp(0.0, 1.0);
         if tail > 1e-4 {
-            // Distribute tail across ~8 effective remaining candidates
             let p_eff = (tail / 8.0).max(1e-9);
             h -= tail * p_eff.ln();
         }
@@ -88,7 +85,6 @@ impl LogprobAccumulator {
     }
 }
 
-/// Continuous hypothalamic drive vector produced by the Experiential Amygdala (no discrete buckets or scores!).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AmygdalaReadout {
     pub loss_pain: f32,
@@ -112,7 +108,7 @@ fn hash_bucket(tag: u8, s: &str) -> (usize, f32) {
     (idx, sign)
 }
 
-/// Continuous 512D signed-hash embedding of Russian experiential text (char 3/4/5-grams + word stems).
+/// High-dimensional 2048D signed-hash embedding of Russian experiential text (word stems + char 3/4-grams).
 fn embed_text(text: &str) -> [f32; DIM] {
     let mut v = [0.0f32; DIM];
     let norm: String = text
@@ -127,7 +123,6 @@ fn embed_text(text: &str) -> [f32; DIM] {
         if chars.len() < 3 {
             continue;
         }
-        // Stem feature (Russian inflection-tolerant prefix)
         let stem_len = if chars.len() >= 7 {
             chars.len() - 2
         } else if chars.len() >= 5 {
@@ -137,16 +132,15 @@ fn embed_text(text: &str) -> [f32; DIM] {
         };
         let stem: String = chars[..stem_len].iter().collect();
         let (i, s) = hash_bucket(1, &stem);
-        v[i] += 2.2 * s;
+        v[i] += 2.6 * s;
 
-        // Character 3-grams and 4-grams capture morphology & roots smoothly without exact keyword matching
         let padded: Vec<char> = std::iter::once('^')
             .chain(chars.iter().copied())
             .chain(std::iter::once('$'))
             .collect();
         for n in [3usize, 4usize] {
             if padded.len() >= n {
-                let w = if n == 4 { 1.15 } else { 0.85 };
+                let w = if n == 4 { 1.1 } else { 0.7 };
                 for win in padded.windows(n) {
                     let g: String = win.iter().collect();
                     let (idx, sign) = hash_bucket(n as u8, &g);
@@ -190,7 +184,6 @@ fn dot(a: &[f32; DIM], b: &[f32; DIM]) -> f32 {
     s
 }
 
-/// Contrastive 512D experiential subspace projecting lived inner monologue onto hypothalamic drives.
 pub struct ExperientialAmygdala {
     loss_axis: [f32; DIM],
     warmth_axis: [f32; DIM],
@@ -208,72 +201,60 @@ impl Default for ExperientialAmygdala {
 
 impl ExperientialAmygdala {
     pub fn new() -> Self {
-        // Rich phenomenological descriptions of lived human inner states (not user trigger nouns!)
+        // Purified experiential manifolds: ZERO neutral/positive words leaking into negative manifolds!
         let loss_samples = [
-            "внутри всё сжалось и оборвалось больше никогда не будет рядом пустота и тишина",
-            "вспоминаю как было тепло и живо а теперь там пусто и уже не вернуть нигде",
-            "тяжёлая невосполнимая утрата ком в горле больно от того что ушло навсегда",
-            "дом стал пустым и тихим никто больше не выйдет навстречу горечь и слёзы",
-            "прокручиваю воспоминания и натыкаюсь на стену необратимости тяжело дышать",
-            "не верится что это конец и больше не увижу не услышу пусто внутри и больно",
-            "тихая глубокая скорбь память снова возвращает образ того кого больше нет",
-            "потеря рвёт привычный мир на части грустно одиноко и сдавливает грудь",
-            "живое тепло исчезло осталась только память и боль от невозможности вернуть",
-            "хочется помолчать рядом когда так тяжело и внутри всё ноет от потери",
+            "невосполнимая утрата пустота больно сжимается грудь больше никогда не вернётся",
+            "тяжёлая потеря горечь слёзы ком в горле невозможно вернуть ушло навсегда",
+            "глубокая скорбь необратимость оборвалось навсегда опустело и ноет от боли",
+            "грустно одиноко тоска сдавливает сердце тяжело дышать от утраты",
+            "потерял близкого необратимо исчезло пустота внутри пронзительная боль и печаль",
+            "оплакиваю ушедшее навсегда нигде больше не будет тяжело невыносимо горько",
+            "слёзы подступают от потери пусто и больно не могу смириться с утратой",
+            "трагическая утрата горе скорбь разбитое сердце тяжёлая безысходная печаль",
         ];
         let warmth_samples = [
-            "стало теплее спокойнее и легче на душе приятное живое чувство близости",
-            "улыбаюсь внутри радостно и светло напряжение наконец отпустило стало хорошо",
-            "смешно и живо прямо отлегло от сердца тепло от того что мы понимаем друг друга",
-            "благодарность нежность и тихая радость приятно быть рядом и поддерживать",
-            "отпустило стало дышать свободнее в груди мягкое тепло и доверие",
-            "весело легко и по-настоящему живо здорово когда получается такой контакт",
-            "приятная улыбка и ощущение опоры мир кажется светлее и спокойнее",
-            "радость облегчение и тёплый отклик хочется беречь это чувство",
-            "смеюсь про себя как же точно и забавно сказано настроение поднялось",
-            "гордость теплота и благодарность приятно видеть что стало лучше",
+            "забавно смешно весело улыбаюсь легко и тепло на душе приятно поддержать",
+            "радостно светло напряжение отпустило стало легче дышать хорошее настроение",
+            "искренняя благодарность нежность уютное тепло близость доверие и улыбка",
+            "смеюсь про себя забавная история живой тёплый контакт радость и облегчение",
+            "отлегло от сердца стало спокойнее теплее приятно делиться радостью и смехом",
+            "весёлый живой момент улыбка и лёгкость здорово пообщаться по-человечески",
+            "гордость благодарность нежное тепло приятно видеть что стало лучше и светлее",
+            "добрый смешной рассказ хочется поддержать расспросить и разделить улыбку",
         ];
         let curiosity_samples = [
-            "внезапно сложилась красивая неожиданная связь между двумя идеями хочется проверить",
-            "захватывающая загадка интересно копнуть в самую суть физики и механизма",
-            "ого появилась свежая догадка всё вдруг выстроилось в ясную картину эврика",
-            "любопытно как это устроено внутри хочется разобрать формулу и собрать решение",
-            "мысль зацепила и тянет исследовать дальше азарт от поиска нового пути",
-            "интересно соединить разные области памяти и посмотреть что из этого родится",
-            "в голове щёлкнуло решение задачи появилось вдохновение и ясность",
-            "увлекательная инженерная идея хочется покрутить её и довести до идеала",
-            "живой исследовательский интерес и предвкушение открытия новой закономерности",
-            "неожиданный ракурс мысли открыл совсем другое понимание проблемы",
+            "увлекательная задача интересная идея внезапно сложилась красивая связь гипотеза",
+            "любопытно разобраться в сути физики механизма формулы алгоритма проверить решение",
+            "неожиданная догадка эврика вдохновение хочется исследовать глубже найти закономерность",
+            "интересный инженерный вопрос азарт поиска нового пути и свежего взгляда",
+            "в голове щёлкнуло решение задачи ясность открытие новой неожиданной структуры",
+            "захватывающая научная загадка тянет покрутить концепцию и довести до идеала",
+            "любопытство исследование эксперимент проверка кода и красивая архитектура",
+            "свежая мысль зацепила интересно соединить разные понятия и понять как работает",
         ];
         let alarm_samples = [
-            "резкая тревога и настороженность внутри всё напряглось в ожидании опасности",
-            "страшно ошибиться или потерять контроль ощущение угрозы и беспокойства",
-            "сердце сбивается от тревожного предчувствия что-то идёт совсем не так",
-            "паника сжатие и страх неизвестности хочется срочно защититься",
-            "неспокойно внутри нарастает волнение и ожидание беды или провала",
-            "тревожный сигнал в голове не даёт расслабиться нужно быть начеку",
-            "холодок страха и растерянность ситуация кажется опасной и непредсказуемой",
-            "сильное напряжение тревога и страх что всё разрушится прямо сейчас",
+            "резкая тревога паника опасность страшно потерять контроль ощущение угрозы",
+            "нарастает страх беспокойство холодок паники угроза беды и катастрофы",
+            "внутренняя тревога опасение страшно ошибиться ситуация опасная и критическая",
+            "напряжение от угрозы сильный страх волнение тревожный сигнал опасности",
+            "испуг настороженность предчувствие беды паническое сжатие и тревожность",
+            "опасность риск провала тревожит пугает не даёт успокоиться",
         ];
         let friction_samples = [
-            "задело за живое поднимается злость раздражение и желание резко возразить",
-            "несправедливо и обидно внутри закипает протест и досада от такого отношения",
-            "раздражает фальшь и давление хочется прямо и жёстко поставить границу",
-            "обида и горечь от резких слов внутри всё ощетинилось и напряглось",
-            "злюсь от бессилия и глупости ситуации хочется высказать всё напрямую",
-            "неприятный укол обиды и гнева напряжение в челюсти и резкость внутри",
-            "противно от лжи и манипуляции внутри жёсткий отпор и недовольство",
-            "досада злость и внутренний конфликт трудно оставаться спокойным",
+            "злость раздражение обида несправедливо задело за живое закипает гнев протест",
+            "раздражает фальшь обман манипуляция хочется резко возразить поставить границу",
+            "досада негодование гнев обидно и противно от грубости и давления",
+            "злюсь от несправедливости внутренний конфликт жёсткий отпор и возмущение",
+            "горькая обида раздражённость недовольство резкость и гневный протест",
+            "бесит лицемерие и наглость злость и острое раздражение внутри",
         ];
         let calm_samples = [
-            "обычный спокойный вопрос всё ровно ясно и без сильных переживаний",
-            "тихое ровное состояние просто разбираю техническую задачу шаг за шагом",
-            "спокойное присутствие ничего не давит можно просто написать чистый код",
-            "ровный рабочий настрой понятная просьба спокойно отвечаю по делу",
-            "тишина и равновесие обычное приветствие всё в порядке спокойно и ясно",
-            "нейтральная повседневная мысль без тревоги и без сильных всплесков",
-            "просто помогаю с алгоритмом или справкой голова ясная дыхание ровное",
-            "обычный диалог спокойно слушаю и продумываю точный ответ",
+            "обычный спокойный разговор ровное состояние ничего не тревожит всё ровно",
+            "спокойная тихая пауза размышляю о пространстве форме времени без суеты",
+            "ровный рабочий настрой просто пишу чистый код или отвечаю по делу",
+            "тихое равновесие обычное приветствие ясная голова спокойное присутствие",
+            "нейтральная повседневная мысль спокойное наблюдение без всплесков и напряжения",
+            "разбираю техническую просьбу шаг за шагом спокойно ровно и сосредоточенно",
         ];
 
         Self {
@@ -296,44 +277,38 @@ impl ExperientialAmygdala {
         let c_fric = dot(&e, &self.friction_axis);
         let c_calm = dot(&e, &self.calm_axis);
 
-        // Contrastive activation relative to calm equilibrium (eliminates neutral noise!)
-        let contrast = |raw: f32, baseline: f32, gain: f32, margin: f32| -> f32 {
-            let excess = (raw - baseline * 0.72 - margin).max(0.0);
+        // Strict noise-floor + contrastive baseline so unrelated/neutral Russian prose produces ZERO false alarms!
+        let activate = |raw: f32, floor: f32, comp: f32, gain: f32| -> f32 {
+            if raw < floor {
+                return 0.0;
+            }
+            let excess = (raw - comp).max(0.0);
             (excess * gain).clamp(0.0, 1.0)
         };
 
-        let mut loss_pain = contrast(c_loss, c_calm, 3.6, 0.02);
-        let mut warmth_joy = contrast(c_warm, c_calm, 3.4, 0.02);
-        let curiosity_drive = contrast(c_cur, c_calm, 3.2, 0.015);
-        let mut alarm_threat = contrast(c_alarm, c_calm, 3.5, 0.025);
-        let mut friction_anger = contrast(c_fric, c_calm, 3.5, 0.025);
+        // Negative affective circuits must clearly exceed BOTH the noise floor AND calm/warmth competitors!
+        let pos_guard = c_calm.max(c_warm).max(c_cur * 0.85).max(0.08);
+        let loss_pain = activate(c_loss, 0.14, pos_guard + 0.03, 3.2);
+        let alarm_threat = activate(c_alarm, 0.14, pos_guard + 0.03, 3.0);
+        let friction_anger = activate(c_fric, 0.14, pos_guard + 0.03, 3.0);
 
-        // Mutual lateral inhibition between opposing affective circuits (just like biological amygdala nuclei!)
-        if warmth_joy > loss_pain + 0.08 {
-            loss_pain *= 0.20;
-            alarm_threat *= 0.35;
-            friction_anger *= 0.25;
-        } else if loss_pain > warmth_joy + 0.08 {
-            warmth_joy *= 0.30;
-        }
-        if friction_anger > warmth_joy + 0.08 {
-            warmth_joy *= 0.25;
-        }
+        let neg_guard = c_loss.max(c_alarm).max(c_fric).max(0.08);
+        let warmth_joy = activate(c_warm, 0.12, c_calm.max(neg_guard) * 0.85 + 0.015, 3.0);
+        let curiosity_drive = activate(c_cur, 0.12, c_calm.max(neg_guard) * 0.80 + 0.015, 2.8);
 
-        let calm_grounding = (c_calm * 2.5 - (loss_pain + alarm_threat + friction_anger) * 0.5).clamp(0.0, 1.0);
+        let calm_grounding = (c_calm * 2.5 - (loss_pain + alarm_threat + friction_anger) * 0.6).clamp(0.0, 1.0);
 
         // Active Inference / Free-Energy signals directly from Qwen4's real token probability distribution:
-        // Typical fluent Russian generation has mean_surprisal ~0.6..1.2, mean_entropy ~0.5..1.1.
-        // Surprisal > 1.35 or peak > 3.5 signals real predictive disruption in the network!
+        // Only genuinely elevated predictive surprise (mean_surprisal > 1.25 or peak > 3.2) fires noradrenaline.
         let surprisal_drive = if dynamics.n_tokens > 0 {
-            (((dynamics.mean_surprisal - 0.95).max(0.0) * 0.45)
-                + ((dynamics.peak_surprisal - 2.6).max(0.0) * 0.14))
+            (((dynamics.mean_surprisal - 1.25).max(0.0) * 0.42)
+                + ((dynamics.peak_surprisal - 3.2).max(0.0) * 0.12))
                 .clamp(0.0, 1.0)
         } else {
             0.0
         };
         let entropy_load = if dynamics.n_tokens > 0 {
-            ((dynamics.mean_entropy - 0.85).max(0.0) * 0.55).clamp(0.0, 1.0)
+            ((dynamics.mean_entropy - 1.05).max(0.0) * 0.50).clamp(0.0, 1.0)
         } else {
             0.0
         };

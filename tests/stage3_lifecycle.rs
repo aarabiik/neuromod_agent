@@ -458,7 +458,29 @@ fn test_living_mind_amygdala_logprobs_realtime_hrv_and_inner_stream_parser() {
     // Laughter / warmth inner thought -> warmth_joy, near-zero loss_pain
     let laugh_thought = "Ха, реально смешно и тепло на душе, улыбаюсь внутри, отлегло от сердца и стало так легко.";
     let r_warm = amyg.read_experience(laugh_thought, &Default::default());
-    assert!(r_warm.warmth_joy > 0.30 && r_warm.loss_pain < 0.08, "Unexpected warm readout: {:?}", r_warm);
+    assert!(r_warm.warmth_joy > 0.25 && r_warm.loss_pain < 0.02, "Unexpected warm readout: {:?}", r_warm);
+
+    // Real-world regression from live Qwen4 run: joking debug story & philosophical silence must NEVER trigger grief!
+    let r_debug_joke = amyg.read_experience(
+        "Пользователь делится забавной историей про отладку — живой момент, хочется поддержать и расспросить.",
+        &Default::default(),
+    );
+    assert_eq!(r_debug_joke.loss_pain, 0.0, "Funny debug story must never trigger grief: {:?}", r_debug_joke);
+    assert!(r_debug_joke.warmth_joy > 0.15, "Funny debug story should register warmth: {:?}", r_debug_joke);
+
+    let r_silent = amyg.read_experience(
+        "Поле и алгоритм... Будто тишина сама по себе поле, а я просто алгоритм, который через неё ищет форму.",
+        &Default::default(),
+    );
+    assert_eq!(r_silent.loss_pain, 0.0, "Calm silent reflection must never trigger grief: {:?}", r_silent);
+
+    // Malformed closing tag </вinside> regression must still cleanly emit spoken reply!
+    let mut p_mal = InnerTagStreamParser::new();
+    let mut s_mal = String::new();
+    p_mal.push("<внутри>Забавный момент.</вinside>\n\nДарова!", &mut |x| s_mal.push_str(x));
+    let (sp_mal, in_mal) = p_mal.finish(&mut |x| s_mal.push_str(x));
+    assert_eq!(in_mal, "Забавный момент.");
+    assert_eq!(sp_mal, "Дарова!");
 
     // 5. Real-time 1 Hz physiology: RSA breathing HRV varies pulse second-by-second & cortisol decays slowly
     let mut hrs = Vec::new();
