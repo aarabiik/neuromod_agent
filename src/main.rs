@@ -34,6 +34,7 @@ struct CliArgs {
     max_articles: usize,
     no_fetch: bool,
     compact: bool,
+    port: u16,
 }
 
 fn parse_args() -> CliArgs {
@@ -57,6 +58,7 @@ fn parse_args() -> CliArgs {
         max_articles: 1200,
         no_fetch: false,
         compact: false,
+        port: 8765,
     };
     let mut i = 2;
     while i < args.len() {
@@ -85,6 +87,7 @@ fn parse_args() -> CliArgs {
             "--max-articles" if i + 1 < args.len() => { cli.max_articles = args[i + 1].parse().unwrap_or(1200); i += 2; }
             "--no-fetch" => { cli.no_fetch = true; i += 1; }
             "--compact" => { cli.compact = true; i += 1; }
+            "--port" if i + 1 < args.len() => { cli.port = args[i + 1].parse().unwrap_or(8765); i += 2; }
             _ => { i += 1; }
         }
     }
@@ -104,7 +107,7 @@ fn resolve_state_dir(cli: &CliArgs) -> PathBuf {
         return p.clone();
     }
     // For interactive mode, prefer trained DualWeight-STEM (Physics+Python) if present, else DualWeight-RU!
-    if cli.command == "interactive" && !cli.small {
+    if (cli.command == "interactive" || cli.command == "serve") && !cli.small {
         if Path::new("agent_state_stem/checkpoints").exists() {
             return PathBuf::from("agent_state_stem");
         }
@@ -344,6 +347,13 @@ fn main() {
                 );
             }
         }
+        "serve" => {
+            // Strictly on-demand CPU-only local web UI (0 MB GPU VRAM, never stays resident)
+            let mut serve_cli = cli;
+            serve_cli.device = ComputeMode::Cpu;
+            let orch = build_agent(&serve_cli).expect("Failed building agent for web UI");
+            neuromod_agent::server::run_web_server(orch, serve_cli.port).expect("Web UI server failed");
+        }
         "interactive" => {
             let mut orch = build_agent(&cli).expect("Failed building agent");
             println!("neuromod_agent (100% Pure Rust DualWeight + SomaticAffectCore)");
@@ -531,7 +541,7 @@ fn main() {
         }
         _ => {
             println!("neuromod_agent (100% Pure Rust: DualWeight + Vulkan GPU + event_driven_brain)");
-            println!("Usage: neuromod_agent <train-stem|train-chat|interactive|ontogenesis|autonomous|bench> [options]");
+            println!("Usage: neuromod_agent <serve|train-stem|train-chat|interactive|ontogenesis|autonomous|bench> [options]");
             println!("Options:");
             println!("  --pretrain-steps <N>      Russian pretraining GPU steps (default: 1200)");
             println!("  --sft-steps <N>           Conversational + RAG SFT GPU steps (default: 700)");

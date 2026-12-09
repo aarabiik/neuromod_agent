@@ -316,3 +316,50 @@ fn test_stem_physics_and_python_corpus_verified_in_py312() {
         assert!(chunks.len() >= 20, "expected >=20 clean Python stdlib chunks");
     }
 }
+#[test]
+fn test_minimal_web_ui_server_endpoints_and_clean_shutdown() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let (orch, root) = make_orchestrator("web_ui_srv", 5.0);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let handle = std::thread::spawn(move || {
+        neuromod_agent::server::serve_on_listener(listener, orch).unwrap();
+    });
+
+    let send_raw = |req: &str| -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(req.as_bytes()).unwrap();
+        s.flush().unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+
+    // 1. GET / serves minimalist ChatGPT-style HTML UI
+    let html_resp = send_raw("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert!(html_resp.starts_with("HTTP/1.1 200 OK"), "bad html resp: {}", &html_resp[..html_resp.len().min(80)]);
+    assert!(html_resp.contains("DualWeight") && html_resp.contains("/api/chat") && html_resp.contains("/api/shutdown"));
+
+    // 2. GET /api/status returns JSON model & somatic stats
+    let st_resp = send_raw("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert!(st_resp.contains("\"params\"") && st_resp.contains("\"somatic\""));
+
+    // 3. POST /api/chat works in `invent` mode cleanly
+    let body = r#"{"message":"1->2, 2->4, 3->6, 4->8","mode":"invent"}"#;
+    let chat_req = format!(
+        "POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let chat_resp = send_raw(&chat_req);
+    assert!(chat_resp.contains("200 OK") && chat_resp.contains("\"verified\":true"), "chat_resp={chat_resp}");
+
+    // 4. POST /api/shutdown exits the server cleanly (no resident background process!)
+    let shut_resp = send_raw("POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n");
+    assert!(shut_resp.contains("shutting down"));
+    handle.join().expect("server thread must exit cleanly after /api/shutdown");
+    let _ = fs::remove_dir_all(&root);
+}

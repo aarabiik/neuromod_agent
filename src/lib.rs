@@ -6,3 +6,4 @@ pub mod model;
 pub mod nn;
 pub mod sandbox;
 pub mod training;
+pub mod server;

@@ -1,0 +1,251 @@
+//! Minimalist 100% Pure-Rust Localhost ChatGPT-style Web Server (zero extra crates, zero GPU VRAM).
+//! Strictly bound to `127.0.0.1`, started on-demand only, and cleanly stops on `POST /api/shutdown` or Ctrl+C.
+
+use crate::loop_engine::{AgentOrchestrator, ImaginationEngine};
+use crate::nn::{set_compute_mode, ComputeMode};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+const CHAT_HTML: &str = include_str!("ui/chat.html");
+
+fn status_json(orch: &AgentOrchestrator) -> Value {
+    let (kb_docs, kb_synapses) = orch.brain.lock().map(|b| b.stats()).unwrap_or((0, 0));
+    let mem_stats = orch.memory.count_stats();
+    json!({
+        "params": orch.model.trainable_param_count(),
+        "d_model": orch.model.config.d_model,
+        "n_layers": orch.model.config.n_layers,
+        "vocab": orch.model.config.vocab_size,
+        "kb_docs": kb_docs,
+        "kb_synapses": kb_synapses,
+        "episodes": mem_stats.total,
+        "somatic": {
+            "emotion": orch.somatic.dominant.as_ru(),
+            "heart_rate": orch.somatic.symptoms.heart_rate_bpm,
+            "fog": orch.somatic.symptoms.cognitive_fog,
+            "freeze": orch.somatic.symptoms.motor_freeze,
+            "tears": orch.somatic.symptoms.tears_release,
+            "cortisol": orch.somatic.chem.cortisol,
+            "dopamine": orch.somatic.chem.dopamine,
+        }
+    })
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).ok()? == 0 {
+        return None;
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.split('?').next().unwrap_or("/").to_string();
+
+    let mut content_len = 0usize;
+    loop {
+        let mut h = String::new();
+        let n = reader.read_line(&mut h).ok()?;
+        if n == 0 || h == "\r\n" || h == "\n" {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap_or(0).min(1_048_576);
+            }
+        }
+    }
+
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 {
+        reader.read_exact(&mut body).ok()?;
+    }
+    Some((method, path, body))
+}
+
+fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+/// Bind and serve the minimalist ChatGPT-style UI on `127.0.0.1:<port>` (CPU-only, 0 MB VRAM).
+pub fn run_web_server(orch: AgentOrchestrator, port: u16) -> Result<(), String> {
+    set_compute_mode(ComputeMode::Cpu);
+    let addr = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(&addr).map_err(|e| format!("Failed to bind {addr}: {e}"))?;
+    println!("[DualWeight UI] Running on http://{addr} (CPU-only, 0 MB GPU VRAM)");
+    println!("[DualWeight UI] Press Ctrl+C or click 'Выключить сервер' in the sidebar to stop cleanly.");
+    serve_on_listener(listener, orch)
+}
+
+/// Serve HTTP requests on an already-bound `TcpListener` until `POST /api/shutdown`.
+pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> Result<(), String> {
+    let mut history: Vec<(String, String)> = Vec::new();
+    let mut turn_idx = 0u64;
+
+    for incoming in listener.incoming() {
+        let Ok(mut stream) = incoming else { continue };
+        let Some((method, path, body)) = read_http_request(&mut stream) else { continue };
+
+        match (method.as_str(), path.as_str()) {
+            ("GET", "/") | ("GET", "/index.html") => {
+                write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", CHAT_HTML.as_bytes());
+            }
+            ("GET", "/api/status") => {
+                let payload = status_json(&orch).to_string();
+                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+            }
+            ("POST", "/api/clear") => {
+                history.clear();
+                let payload = json!({ "ok": true, "status": status_json(&orch) }).to_string();
+                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+            }
+            ("POST", "/api/sleep") => {
+                let t0 = Instant::now();
+                let reply = match orch.run_sleep_eval_cycle(42, 0, None) {
+                    Ok(l) => format!("Сон и консолидация завершены: {}\n{}", l.decision.reason, orch.somatic.status_line()),
+                    Err(e) => format!("Ошибка сна: {e}"),
+                };
+                let payload = json!({
+                    "reply": reply,
+                    "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                    "status": status_json(&orch),
+                })
+                .to_string();
+                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+            }
+            ("POST", "/api/bond") => {
+                let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let mem = v.get("memory").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+                let reply = if name.is_empty() {
+                    "Укажи имя для привязанности.".to_string()
+                } else {
+                    orch.somatic.add_or_strengthen_bond(name, name, "близкое", 0.92, mem);
+                    format!("Привязанность сформирована: '{name}' (связь=100%).")
+                };
+                let payload = json!({ "reply": reply, "status": status_json(&orch) }).to_string();
+                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+            }
+            ("POST", "/api/chat") => {
+                let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let raw_msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                let req_mode = v.get("mode").and_then(|x| x.as_str()).unwrap_or("chat");
+                if raw_msg.is_empty() {
+                    let payload = json!({ "reply": "", "status": status_json(&orch) }).to_string();
+                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+                    continue;
+                }
+
+                turn_idx += 1;
+                let t0 = Instant::now();
+
+                // Allow explicit slash prefixes even when in default `chat` mode
+                let (eff_mode, text) = if let Some(rest) = raw_msg.strip_prefix("/py ") {
+                    ("py", rest.trim().to_string())
+                } else if raw_msg.starts_with("/invent-py") || raw_msg.starts_with("/invent_py") {
+                    ("invent", raw_msg.clone())
+                } else if raw_msg.starts_with("/dream ") {
+                    ("dream", raw_msg.clone())
+                } else if req_mode == "chat" && ImaginationEngine::is_creative_request(&raw_msg) {
+                    ("dream", raw_msg.clone())
+                } else {
+                    (req_mode, raw_msg.clone())
+                };
+
+                let resp_val = match eff_mode {
+                    "py" => match orch.generate_verified_python(&text, 3, 15000 + turn_idx * 41) {
+                        Ok((reply, _code, vr, attempts)) => {
+                            let mut out = reply;
+                            if !vr.ok && !vr.stderr.is_empty() {
+                                let err_line = vr.stderr.lines().last().unwrap_or(&vr.stderr);
+                                out.push_str(&format!("\n\nОшибка Python 3.12: `{err_line}`"));
+                            }
+                            history.push((raw_msg, out.clone()));
+                            if history.len() > 6 { history.drain(..history.len() - 6); }
+                            json!({
+                                "reply": out,
+                                "tag": format!("py • попыток: {attempts}"),
+                                "verified": vr.ok,
+                                "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                                "status": status_json(&orch),
+                            })
+                        }
+                        Err(e) => json!({ "reply": format!("Ошибка: {e}"), "tag": "error", "status": status_json(&orch) }),
+                    },
+                    "invent" => match orch.run_python_invention(&text, 12000 + turn_idx * 53) {
+                        Ok(rep) => {
+                            let mut out = format!("```python\n{}\n```", rep.python_code);
+                            if !rep.extrapolations.is_empty() {
+                                let ex = rep.extrapolations.iter().map(|(c, r)| format!("`{c}` -> `{r}`")).collect::<Vec<_>>().join(" • ");
+                                out.push_str(&format!("\n\nПроверка на новых входах: {ex}"));
+                            }
+                            json!({
+                                "reply": out,
+                                "tag": "invent-py",
+                                "verified": rep.solved && rep.verified_by_python,
+                                "extra_badge": format!("поколений: {}, программ: {}", rep.generations, rep.candidates_evaluated),
+                                "elapsed_ms": rep.elapsed_ms,
+                                "status": status_json(&orch),
+                            })
+                        }
+                        Err(e) => json!({
+                            "reply": format!("Укажи примеры вида `1->1, 2->5, 3->14, 4->30`.\nДеталь: {e}"),
+                            "tag": "invent-py",
+                            "verified": false,
+                            "status": status_json(&orch),
+                        }),
+                    },
+                    "dream" => match orch.run_invention(&text, 9001 + turn_idx * 37) {
+                        Ok(inv) => {
+                            history.push((raw_msg, inv.text.clone()));
+                            if history.len() > 6 { history.drain(..history.len() - 6); }
+                            json!({
+                                "reply": inv.text,
+                                "tag": format!("идея • {}", inv.emotion),
+                                "extra_badge": format!("{} + {} • новизна {:.0}%", inv.concepts.0, inv.concepts.1, inv.novelty * 100.0),
+                                "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                                "status": status_json(&orch),
+                            })
+                        }
+                        Err(e) => json!({ "reply": format!("Ошибка воображения: {e}"), "tag": "error", "status": status_json(&orch) }),
+                    },
+                    _ => match orch.run_chat_turn_streaming(&text, &history, 777 + turn_idx * 17, |_| {}) {
+                        Ok((reply, used_mem, _should_sleep)) => {
+                            history.push((raw_msg, reply.clone()));
+                            if history.len() > 6 { history.drain(..history.len() - 6); }
+                            json!({
+                                "reply": reply,
+                                "tag": if used_mem { "ai+mem" } else { "ai" },
+                                "used_memory": used_mem,
+                                "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                                "status": status_json(&orch),
+                            })
+                        }
+                        Err(e) => json!({ "reply": format!("Ошибка генерации: {e}"), "tag": "error", "status": status_json(&orch) }),
+                    },
+                };
+
+                let payload = resp_val.to_string();
+                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+            }
+            ("POST", "/api/shutdown") => {
+                let payload = json!({ "ok": true, "message": "shutting down" }).to_string();
+                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+                println!("[DualWeight UI] Clean shutdown requested via UI. Exiting.");
+                break;
+            }
+            _ => {
+                write_http_response(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"Not Found");
+            }
+        }
+    }
+    Ok(())
+}

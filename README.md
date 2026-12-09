@@ -25,7 +25,12 @@ cargo test --release --offline
 
 ## Команды запуска CLI
 
-- **Живой диалог (автоматически загружает обученную `DualWeight-Stem20M` из `agent_state_stem/`):**
+- **Минималистичный локальный Web-чат в стиле ChatGPT (по запросу, CPU-only, 0 МБ VRAM, кнопка выключения в UI):**
+  ```powershell
+  cargo run --release --offline -- serve --port 8765
+  ```
+  Открывается на `http://127.0.0.1:8765` (режимы: Чат/Физика, Python + проверка в Py 3.12, Изобрести код, Воображение, живые бары соматики, Сон и кнопка выключения сервера).
+- **Живой терминальный диалог (автоматически загружает обученную `DualWeight-Stem20M` из `agent_state_stem/`):**
   ```powershell
   cargo run --release --offline -- interactive
   ```
