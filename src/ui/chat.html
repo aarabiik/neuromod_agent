@@ -126,9 +126,9 @@
         <div class="bar-head"><span>Слёзы</span><span id="stTearsTxt">0%</span></div>
         <div class="bar"><div id="stTearsBar" style="width:0%;background:#60a5fa"></div></div>
       </div>
-      <div class="thought-box" id="thoughtBox">
-        <div class="thought-src" id="thoughtSrc">В мыслях</div>
-        <div id="thoughtTxt"></div>
+      <div class="thought-box visible" id="thoughtBox">
+        <div class="thought-src" id="thoughtSrc">Кора • тишина</div>
+        <div id="thoughtTxt" style="color:#8b8b8b">Ждёт первой вспышки в спайках…</div>
       </div>
     </div>
 
@@ -270,10 +270,19 @@ function updateStatusUI(st) {
   $('stFreezeTxt').textContent = `${frz}%`; $('stFreezeBar').style.width = `${frz}%`;
   $('stTearsTxt').textContent = `${trs}%`; $('stTearsBar').style.width = `${trs}%`;
 
+  const ws = (st.brain && Array.isArray(st.brain.workspace) && st.brain.workspace.length > 0)
+    ? st.brain.workspace.slice(0, 3).join(' · ')
+    : '';
   if (s.thought && s.thought.trim().length > 0) {
-    $('thoughtBox').classList.add('visible');
-    $('thoughtSrc').textContent = s.thought_source === 'вспышка' ? 'Вспышка в коре' : 'В мыслях';
+    $('thoughtSrc').textContent = s.thought_source === 'вспышка'
+      ? (ws ? `Вспышка в коре · ${ws}` : 'Вспышка в коре')
+      : 'В мыслях';
+    $('thoughtTxt').style.color = '#c7c7c7';
     $('thoughtTxt').textContent = s.thought;
+  } else if (ws) {
+    $('thoughtSrc').textContent = `Активность коры (${Math.round((st.brain.firing_hz || 0) * 10) / 10} Гц)`;
+    $('thoughtTxt').style.color = '#8b8b8b';
+    $('thoughtTxt').textContent = ws;
   }
 }
 

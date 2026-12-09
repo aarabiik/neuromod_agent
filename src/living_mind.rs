@@ -114,6 +114,17 @@ impl LivingMind {
                 }
             }
         }
+        if persisted.brain_core.assemblies.is_empty() {
+            if let Ok(b) = brain.lock() {
+                let seeded = persisted.brain_core.bootstrap_from_rust_brain(&b, 48);
+                if seeded > 0 {
+                    println!(
+                        "[HumanBrainCore] Bootstrapped basal DMN from RustBrain: {seeded} assemblies, {} cortical synapses.",
+                        persisted.brain_core.synapse_count()
+                    );
+                }
+            }
+        }
         persisted.somatic.recompute_symptoms();
 
         Arc::new(Self {

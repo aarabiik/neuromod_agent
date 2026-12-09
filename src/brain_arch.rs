@@ -252,6 +252,30 @@ impl HumanBrainCore {
     /// Injects real depolarization current into activated concepts & recalled lived memories,
     /// computes genuine workspace prediction error (prior workspace vs newly activated pattern),
     /// and wires co-active assemblies via associative Hebbian LTP!
+    /// Seed the basal cortical Default Mode Network (DMN) from real `RustBrain` knowledge hubs & synapses
+    /// (ZERO fake pets/trauma — purely real long-term knowledge concepts so the cortex isn't an empty 0-neuron void!).
+    pub fn bootstrap_from_rust_brain(&mut self, brain: &BrainBridge, max_nodes: usize) -> usize {
+        if !self.assemblies.is_empty() {
+            return 0;
+        }
+        let (nodes, edges) = brain.export_dmn_subgraph(max_nodes);
+        if nodes.is_empty() {
+            return 0;
+        }
+        for (i, word) in nodes.iter().enumerate() {
+            self.ensure_assembly(word, word, None);
+            if let Some(a) = self.assemblies.get_mut(word) {
+                // Realistic basal resting DMN depolarization spread (subthreshold, ready for natural stochastic ignition)
+                a.v = 0.25 + ((i % 7) as f32) * 0.085;
+                a.salience = 0.42;
+                a.stdp_trace = 0.22 + ((i % 5) as f32) * 0.07;
+            }
+        }
+        for (u, v, w) in edges {
+            self.strengthen_synapse(&u, &v, (w * 0.65).clamp(0.08, 0.55));
+        }
+        nodes.len()
+    }
     pub fn receive_sensory_input(
         &mut self,
         text: &str,

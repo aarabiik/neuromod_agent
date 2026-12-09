@@ -499,6 +499,55 @@ impl RustBrain {
         chosen
     }
 
+
+    /// Export top connected semantic hub nodes and their real synaptic edges for bootstrapping
+    /// the basal Default Mode Network (DMN) inside `HumanBrainCore`.
+    pub fn export_dmn_subgraph(&self, max_nodes: usize) -> (Vec<String>, Vec<(String, String, f32)>) {
+        let stop = [
+            "это", "как", "что", "или", "для", "при", "про", "без", "над", "под", "его", "она",
+            "они", "быть", "было", "были", "есть", "очень", "просто", "если", "когда", "тоже",
+            "даже", "только", "уже", "еще", "тут", "там", "вот", "может", "сейчас", "потом",
+            "через", "всегда", "никогда", "после", "чтобы", "такой", "этот", "этого", "который",
+            "которая", "которые", "также", "между", "более", "менее", "однако", "потому", "значит",
+            "является", "могут", "можно", "нужно", "этом", "этой", "этих", "будет", "будут",
+            "изза", "либо", "пока", "меня", "тебя", "тебе", "себя", "свой", "наши", "ваши",
+        ];
+        let mut ranked: Vec<(String, usize)> = self
+            .synapses
+            .iter()
+            .filter_map(|(word, nbrs)| {
+                let len = word.chars().count();
+                let df = *self.doc_freq.get(word).unwrap_or(&0);
+                if len >= 4
+                    && len <= 15
+                    && df >= 6
+                    && df <= 260
+                    && !stop.contains(&word.as_str())
+                    && word.chars().all(|c| c.is_alphabetic())
+                    && nbrs.len() >= 4
+                {
+                    Some((word.clone(), nbrs.len()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let nodes: Vec<String> = ranked.into_iter().take(max_nodes).map(|(w, _)| w).collect();
+        let node_set: HashSet<&str> = nodes.iter().map(String::as_str).collect();
+        let mut edges = Vec::new();
+        for u in &nodes {
+            if let Some(nbrs) = self.synapses.get(u) {
+                for (v, &w) in nbrs {
+                    if u != v && node_set.contains(v.as_str()) && w >= 0.05 {
+                        edges.push((u.clone(), v.clone(), w.clamp(0.05, 0.75)));
+                    }
+                }
+            }
+        }
+        (nodes, edges)
+    }
     pub fn embed_text(&self, text: &str) -> Vec<f32> {
         compute_embedding(text, self.embed_dim)
     }

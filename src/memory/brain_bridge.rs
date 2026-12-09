@@ -96,6 +96,10 @@ impl BrainBridge {
         self.brain.sleep_consolidate(decay, prune_threshold)
     }
 
+    pub fn export_dmn_subgraph(&self, max_nodes: usize) -> (Vec<String>, Vec<(String, String, f32)>) {
+        self.brain.export_dmn_subgraph(max_nodes)
+    }
+
     pub fn snapshot(&self) -> Result<String, String> {
         self.brain.snapshot()
     }
