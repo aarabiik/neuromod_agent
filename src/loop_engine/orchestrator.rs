@@ -253,8 +253,8 @@ impl AgentOrchestrator {
         let used_memory = mem_snippet.is_some();
 
         // 3. Build prompt strictly inside trained RoPE window (<= 192 total tokens)
-        let max_ctx_budget = self.model.config.max_seq_len.min(if self.model.config.d_model >= 384 { 224 } else { 192 });
-        let max_gen = if self.model.config.d_model >= 384 { 140usize } else { 96usize };
+        let max_ctx_budget = self.model.config.max_seq_len.min(if self.model.config.d_model >= 384 { 256 } else { 192 });
+        let max_gen = if self.model.config.d_model >= 384 { 155usize } else { 96usize };
         let max_prompt = max_ctx_budget.saturating_sub(max_gen);
         let is_followup = !used_memory && !acute_emotion && !history.is_empty() && (
             lc.starts_with("а ") || lc.starts_with("и ") || lc.starts_with("но ")

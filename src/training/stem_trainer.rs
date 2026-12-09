@@ -535,6 +535,8 @@ pub fn run_stem_exam(model: &mut DualWeightLM, tokenizer: &AgentTokenizer, brain
         "Объясни уравнение Шрёдингера и волновую функцию",
         "Что такое Стандартная модель физики элементарных частиц?",
         "Как устроен квантовый компьютер и в чём главная физическая проблема его создания?",
+        "Что такое эффект Мейснера?",
+        "Что такое эффект Джозефсона?",
     ];
     println!("--- Part A: Physics Exam ---");
     for (idx, &q) in physics_questions.iter().enumerate() {
@@ -542,7 +544,7 @@ pub fn run_stem_exam(model: &mut DualWeightLM, tokenizer: &AgentTokenizer, brain
         let prompt = format_chat_prompt(mem.as_deref(), &[], q);
         let pids = tokenizer.encode(&prompt);
         let opts = GenerateOptions {
-            max_new_tokens: 110,
+            max_new_tokens: 155,
             temperature: 0.25,
             top_p: 0.85,
             top_k: 20,
@@ -561,11 +563,13 @@ pub fn run_stem_exam(model: &mut DualWeightLM, tokenizer: &AgentTokenizer, brain
 
     let python_tasks: &[(&str, &str)] = &[
         ("Напиши на Python функцию факториала числа n", "assert factorial(5) == 120"),
-        ("Напиши на Python бинарный поиск в отсортированном списке", "assert binary_search([1, 3, 5, 7, 9], 7) == 3"),
+        ("Напиши на Python бинарный поиск в отсортированном списке", "assert binary_search([1, 3, 5, 7, 9], 7) == 3 and binary_search([1, 3, 5, 7, 9], 1) == 0 and binary_search([1, 3, 5], 4) == -1"),
         ("Напиши на Python расчёт радиуса Шварцшильда чёрной дыры по её массе", "r = schwarzschild_radius(1.989e30); assert 2900.0 < r < 3000.0"),
         ("Напиши на Python расчёт лоренц-фактора и релятивистской кинетической энергии в СТО", "assert abs(lorentz_gamma(0.6 * C) - 1.25) < 1e-6"),
         ("Напиши на Python расчёт энергии фотона и длины волны де Бройля", "e = photon_energy(500e-9); assert 3.9e-19 < e < 4.0e-19"),
         ("Напиши на Python симулятор одного кубита с вентилем Адамара и вероятностями измерения", "p0, p1 = measure_probs(hadamard((1+0j, 0j))); assert abs(p0 - 0.5) < 1e-6"),
+        ("Напиши на Python расчёт КПД цикла Карно и изменения энтропии идеального газа", "assert abs(carnot_efficiency(600.0, 300.0) - 0.5) < 1e-6"),
+        ("Напиши на Python расчёт силы Лоренца в 3D (векторное произведение v x B)", "assert lorentz_force(2.0, (0, 0, 0), (1, 0, 0), (0, 3, 0)) == (0.0, 0.0, 6.0)"),
     ];
     println!("--- Part B: Real Python 3.12 Code Generation & Execution Exam ---");
     let mut passed = 0usize;

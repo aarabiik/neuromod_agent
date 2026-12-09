@@ -334,36 +334,62 @@ fn fetch_extracts_batch(
     agent: &ureq::Agent,
     titles: &[String],
 ) -> Result<Vec<(String, String)>, String> {
+    // MediaWiki full-text prop=extracts returns 1 page per response and paginates via `excontinue`.
+    // Follow `excontinue` across the whole batch (plus intro fallback if full text is huge) to get EVERY article!
     let joined = titles.join("|");
-    let resp = agent
-        .get("https://ru.wikipedia.org/w/api.php")
-        .set("User-Agent", "NeuromodAgentPhysics/0.3 (https://github.com/aarabiik/neuromod_agent)")
-        .query("action", "query")
-        .query("prop", "extracts")
-        .query("explaintext", "1")
-        .query("redirects", "1")
-        .query("exlimit", "max")
-        .query("titles", &joined)
-        .query("format", "json")
-        .call()
-        .map_err(|e| format!("Batch extract failed: {e}"))?;
-    let body = resp.into_string().map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    if let Some(pages) = v
-        .get("query")
-        .and_then(|q| q.get("pages"))
-        .and_then(|p| p.as_object())
-    {
-        for (_pid, page) in pages {
-            let title = page.get("title").and_then(|x| x.as_str()).unwrap_or("").trim();
-            let extract = page.get("extract").and_then(|x| x.as_str()).unwrap_or("");
-            if !title.is_empty() && extract.len() >= 180 {
-                let cleaned = clean_wiki_article_text(extract);
-                if cleaned.len() >= 160 {
-                    out.push((title.to_string(), cleaned));
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut excontinue: Option<String> = None;
+
+    for _hop in 0..(titles.len() + 2) {
+        let mut req = agent
+            .get("https://ru.wikipedia.org/w/api.php")
+            .set("User-Agent", "NeuromodAgentPhysics/0.3 (https://github.com/aarabiik/neuromod_agent)")
+            .query("action", "query")
+            .query("prop", "extracts")
+            .query("explaintext", "1")
+            .query("redirects", "1")
+            .query("exlimit", "max")
+            .query("exchars", "9000")
+            .query("titles", &joined)
+            .query("format", "json");
+        if let Some(ec) = &excontinue {
+            req = req.query("excontinue", ec);
+        }
+        let resp = req.call().map_err(|e| format!("Batch extract failed: {e}"))?;
+        let body = resp.into_string().map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        if let Some(pages) = v
+            .get("query")
+            .and_then(|q| q.get("pages"))
+            .and_then(|p| p.as_object())
+        {
+            for (_pid, page) in pages {
+                let title = page.get("title").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let extract = page.get("extract").and_then(|x| x.as_str()).unwrap_or("");
+                if !title.is_empty() && extract.len() >= 180 && !seen.contains(title) {
+                    let cleaned = clean_wiki_article_text(extract);
+                    if cleaned.len() >= 160 {
+                        seen.insert(title.to_string());
+                        out.push((title.to_string(), cleaned));
+                    }
                 }
             }
+        }
+        let next_ec = v
+            .get("continue")
+            .and_then(|c| c.get("excontinue"))
+            .and_then(|x| {
+                x.as_i64()
+                    .map(|n| n.to_string())
+                    .or_else(|| x.as_str().map(|s| s.to_string()))
+            });
+        match next_ec {
+            Some(ec) => {
+                excontinue = Some(ec);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            None => break,
         }
     }
     Ok(out)
