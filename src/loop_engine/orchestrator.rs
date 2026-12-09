@@ -260,6 +260,8 @@ impl AgentOrchestrator {
             lc.starts_with("а ") || lc.starts_with("и ") || lc.starts_with("но ")
             || lc.contains("тоже ") || lc.contains("подробнее") || lc.contains("пример")
             || lc.contains("проще") || lc.contains("еще") || lc.contains("ещё")
+            || lc.contains("думаешь") || lc.contains("почему") || lc.contains("зачем")
+            || lc.contains("согласен") || lc.contains("реально") || lc.chars().count() <= 32
         );
         let base_hist: &[(String, String)] = if is_followup {
             &history[history.len() - 1..]

@@ -9,9 +9,11 @@ use crate::model::{AgentTokenizer, DualWeightConfig, DualWeightLM, ExpertBank, G
 use crate::nn::GpuTrainer;
 use crate::training::chat_trainer::{load_saved_model_config, pick_memory_for_query};
 use crate::training::corpus::{
-    build_sft_datasets, default_raw_corpus_dir, format_chat_prompt, load_clean_wiki_paragraphs,
-    mine_wiki_qa_pairs, seed_brain_for_chat, tokenize_masked_single_turn, TokenizedSft,
+    build_sft_datasets, default_raw_corpus_dir, format_chat_prompt, format_somatic_chat_prompt,
+    load_clean_wiki_paragraphs, mine_wiki_qa_pairs, seed_brain_for_chat,
+    tokenize_masked_multi_turn, tokenize_masked_single_turn, TokenizedSft,
 };
+use crate::training::affective_dialogues_ru::SOMATIC_DIALOGUES;
 use crate::training::dialogues_ru::{CORE_DIALOGUES, MULTI_TURN_DIALOGUES};
 use crate::training::dual_checkpoint::DualCheckpointManager;
 use crate::training::ewc::EWCState;
@@ -123,9 +125,9 @@ fn sample_three_pool_sft(
     out_tgts.fill(-100);
     for b in 0..batch_size {
         let r: f32 = rng.gen();
-        let sample = if r < 0.42 && !stem_sft.is_empty() {
+        let sample = if r < 0.38 && !stem_sft.is_empty() {
             &stem_sft[rng.gen_range(0..stem_sft.len())]
-        } else if r < 0.85 && !rag_sft.is_empty() {
+        } else if r < 0.62 && !rag_sft.is_empty() {
             &rag_sft[rng.gen_range(0..rag_sft.len())]
         } else if !chat_sft.is_empty() {
             &chat_sft[rng.gen_range(0..chat_sft.len())]
@@ -357,7 +359,39 @@ pub fn run_stem_training(cfg: &StemTrainConfig) -> Result<(), String> {
         }
     }
 
-    let (chat_sft, general_rag_sft) = build_sft_datasets(&tokenizer, &local_mined_qa, &local_wiki_paras, cfg.seq_len, cfg.seed);
+    let (_mixed_chat_sft, general_rag_sft) = build_sft_datasets(&tokenizer, &local_mined_qa, &local_wiki_paras, cfg.seq_len, cfg.seed);
+    // Build pure, strong natural Russian conversation + multi-turn + somatic pool (no creative blends bleeding into casual chat!)
+    let mut chat_sft: Vec<TokenizedSft> = Vec::new();
+    for d in CORE_DIALOGUES {
+        let prompt = format_chat_prompt(None, &[], d.user);
+        if let Some(ex) = tokenize_masked_single_turn(&tokenizer, &prompt, d.assistant, cfg.seq_len) {
+            for _ in 0..3 {
+                chat_sft.push(ex.clone());
+            }
+        }
+        let no_p = d.user.trim_end_matches(&['?', '!'][..]);
+        if no_p != d.user {
+            let p2 = format_chat_prompt(None, &[], no_p);
+            if let Some(ex2) = tokenize_masked_single_turn(&tokenizer, &p2, d.assistant, cfg.seq_len) {
+                chat_sft.push(ex2);
+            }
+        }
+    }
+    for turns in MULTI_TURN_DIALOGUES {
+        if let Some(ex) = tokenize_masked_multi_turn(&tokenizer, turns, cfg.seq_len) {
+            for _ in 0..6 {
+                chat_sft.push(ex.clone());
+            }
+        }
+    }
+    for s in SOMATIC_DIALOGUES {
+        let prompt = format_somatic_chat_prompt(Some(s.state_tag), None, &[], s.user);
+        if let Some(ex) = tokenize_masked_single_turn(&tokenizer, &prompt, s.assistant, cfg.seq_len) {
+            for _ in 0..2 {
+                chat_sft.push(ex.clone());
+            }
+        }
+    }
     // Keep Physics-RAG sharply focused on the 762 real all-physics Wikipedia articles (plus only 250 general science RAG)
     physics_rag_sft.extend(general_rag_sft.into_iter().take(250));
 
@@ -442,7 +476,7 @@ pub fn run_stem_training(cfg: &StemTrainConfig) -> Result<(), String> {
 
     if cfg.sft_steps > 0 {
         println!(
-            "  [Stage B: Masked Physics + Python + Chat SFT] {} steps (42% Physics/Python, 43% Physics-RAG, 15% Chat/Somatic)",
+            "  [Stage B: Masked Physics + Python + Chat SFT] {} steps (38% Physics/Python, 24% Physics-RAG, 38% Pure Russian Dialogue & Somatic)",
             cfg.sft_steps
         );
         trainer.reset_optimizer_state();
@@ -540,6 +574,37 @@ pub fn run_stem_exam(model: &mut DualWeightLM, tokenizer: &AgentTokenizer, brain
         "Что такое эффект Мейснера?",
         "Что такое эффект Джозефсона?",
     ];
+    let dialog_questions = [
+        "дарова",
+        "как дела?",
+        "что думаешь?",
+        "кто ты?",
+        "ты умеешь писать на python?",
+        "мне сегодня тяжело и грустно",
+    ];
+    println!("--- Part 0: Strong Natural Dialogue Exam ---");
+    for (idx, &q) in dialog_questions.iter().enumerate() {
+        let mem = pick_memory_for_query(brain, q);
+        let prompt = format_chat_prompt(mem.as_deref(), &[], q);
+        let pids = tokenizer.encode(&prompt);
+        let opts = GenerateOptions {
+            max_new_tokens: 96,
+            temperature: 0.25,
+            top_p: 0.85,
+            top_k: 20,
+            repetition_penalty: 1.08,
+            eos_token_id: Some(tokenizer.eos_id),
+            use_fast_weights: false,
+            record_hebbian: false,
+            greedy: false,
+            seed: 4000 + idx as u64,
+            ..Default::default()
+        };
+        let gen = model.generate::<fn(&[usize], &mut [f32])>(&pids, &opts, None, None, None, None);
+        let reply = tokenizer.decode(&gen[pids.len().min(gen.len())..], true).trim().to_string();
+        println!("U> {q}\nA> {reply}\n");
+    }
+
     println!("--- Part A: Physics Exam ---");
     for (idx, &q) in physics_questions.iter().enumerate() {
         let mem = pick_memory_for_query(brain, q);

@@ -280,7 +280,7 @@ pub fn tokenize_masked_single_turn(
     Some(TokenizedSft { input_ids, target_ids })
 }
 
-fn tokenize_masked_multi_turn(
+pub fn tokenize_masked_multi_turn(
     tokenizer: &AgentTokenizer,
     turns: &[(&str, &str)],
     max_seq_len: usize,

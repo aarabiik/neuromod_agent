@@ -147,15 +147,45 @@ pub fn serve_on_listener(listener: TcpListener, mut orch: AgentOrchestrator) -> 
                 turn_idx += 1;
                 let t0 = Instant::now();
 
-                // Allow explicit slash prefixes even when in default `chat` mode
+                let lc_msg = raw_msg.to_lowercase().replace('ё', "е");
+                // Silent smart routing inside one clean ChatGPT-like chat (no mode buttons needed!)
+                let looks_like_io_spec = raw_msg.contains("->") && raw_msg.contains(',');
+                let looks_like_py_task = lc_msg.contains("напиши на python")
+                    || lc_msg.contains("напиши на питоне")
+                    || lc_msg.contains("код на python")
+                    || lc_msg.contains("функцию на python")
+                    || lc_msg.contains("на python функцию")
+                    || lc_msg.contains("на python расч");
+
+                if raw_msg == "/sleep" {
+                    let reply = match orch.run_sleep_eval_cycle(42, 0, None) {
+                        Ok(l) => format!("Отдохнул и закрепил память ({}).", l.decision.reason),
+                        Err(e) => format!("Ошибка сна: {e}"),
+                    };
+                    let payload = json!({ "reply": reply, "status": status_json(&orch) }).to_string();
+                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+                    continue;
+                }
+                if let Some(rest) = raw_msg.strip_prefix("/bond ") {
+                    let mut p = rest.trim().splitn(2, ' ');
+                    let name = p.next().unwrap_or("").trim();
+                    let mem = p.next().map(str::trim).filter(|s| !s.is_empty());
+                    if !name.is_empty() {
+                        orch.somatic.add_or_strengthen_bond(name, name, "близкое", 0.92, mem);
+                    }
+                    let payload = json!({ "reply": format!("Запомнил привязанность: {name}."), "status": status_json(&orch) }).to_string();
+                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+                    continue;
+                }
+
                 let (eff_mode, text) = if let Some(rest) = raw_msg.strip_prefix("/py ") {
                     ("py", rest.trim().to_string())
-                } else if raw_msg.starts_with("/invent-py") || raw_msg.starts_with("/invent_py") {
+                } else if raw_msg.starts_with("/invent-py") || raw_msg.starts_with("/invent_py") || looks_like_io_spec {
                     ("invent", raw_msg.clone())
-                } else if raw_msg.starts_with("/dream ") {
+                } else if raw_msg.starts_with("/dream ") || (req_mode == "chat" && ImaginationEngine::is_creative_request(&raw_msg)) {
                     ("dream", raw_msg.clone())
-                } else if req_mode == "chat" && ImaginationEngine::is_creative_request(&raw_msg) {
-                    ("dream", raw_msg.clone())
+                } else if req_mode == "chat" && looks_like_py_task {
+                    ("py", raw_msg.clone())
                 } else {
                     (req_mode, raw_msg.clone())
                 };
