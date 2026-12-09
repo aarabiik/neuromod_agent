@@ -123,9 +123,9 @@ fn sample_three_pool_sft(
     out_tgts.fill(-100);
     for b in 0..batch_size {
         let r: f32 = rng.gen();
-        let sample = if r < 0.54 && !stem_sft.is_empty() {
+        let sample = if r < 0.42 && !stem_sft.is_empty() {
             &stem_sft[rng.gen_range(0..stem_sft.len())]
-        } else if r < 0.80 && !rag_sft.is_empty() {
+        } else if r < 0.85 && !rag_sft.is_empty() {
             &rag_sft[rng.gen_range(0..rag_sft.len())]
         } else if !chat_sft.is_empty() {
             &chat_sft[rng.gen_range(0..chat_sft.len())]
@@ -358,7 +358,8 @@ pub fn run_stem_training(cfg: &StemTrainConfig) -> Result<(), String> {
     }
 
     let (chat_sft, general_rag_sft) = build_sft_datasets(&tokenizer, &local_mined_qa, &local_wiki_paras, cfg.seq_len, cfg.seed);
-    physics_rag_sft.extend(general_rag_sft.into_iter().take(1_500));
+    // Keep Physics-RAG sharply focused on the 762 real all-physics Wikipedia articles (plus only 250 general science RAG)
+    physics_rag_sft.extend(general_rag_sft.into_iter().take(250));
 
     println!(
         "  Ready in {:.2}s: {:.2}M pretrain tokens | {} STEM SFT | {} Physics-RAG SFT | {} Chat/Somatic SFT",
@@ -441,7 +442,7 @@ pub fn run_stem_training(cfg: &StemTrainConfig) -> Result<(), String> {
 
     if cfg.sft_steps > 0 {
         println!(
-            "  [Stage B: Masked Physics + Python + Chat SFT] {} steps (54% Physics/Python, 26% Physics-RAG, 20% Chat/Somatic)",
+            "  [Stage B: Masked Physics + Python + Chat SFT] {} steps (42% Physics/Python, 43% Physics-RAG, 15% Chat/Somatic)",
             cfg.sft_steps
         );
         trainer.reset_optimizer_state();
@@ -461,7 +462,8 @@ pub fn run_stem_training(cfg: &StemTrainConfig) -> Result<(), String> {
                 &mut batch_ids,
                 &mut batch_tgts,
             );
-            let lr = cosine_lr(step, cfg.sft_steps, warmup, cfg.sft_lr, cfg.sft_lr * 0.05);
+            let sft_peak = if cfg.resume && cfg.pretrain_steps == 0 { cfg.sft_lr * 0.65 } else { cfg.sft_lr };
+            let lr = cosine_lr(step, cfg.sft_steps, warmup, sft_peak, sft_peak * 0.05);
             let loss = trainer.train_step(&batch_ids, &batch_tgts, lr, 0.01, 1.0)?;
             ema = if step == 0 { loss } else { 0.90 * ema + 0.10 * loss };
             if step == 0 || (step + 1) % 100 == 0 || step + 1 == cfg.sft_steps {
@@ -544,7 +546,7 @@ pub fn run_stem_exam(model: &mut DualWeightLM, tokenizer: &AgentTokenizer, brain
         let prompt = format_chat_prompt(mem.as_deref(), &[], q);
         let pids = tokenizer.encode(&prompt);
         let opts = GenerateOptions {
-            max_new_tokens: 155,
+            max_new_tokens: 175,
             temperature: 0.25,
             top_p: 0.85,
             top_k: 20,
@@ -577,7 +579,7 @@ pub fn run_stem_exam(model: &mut DualWeightLM, tokenizer: &AgentTokenizer, brain
         let prompt = format_chat_prompt(None, &[], q);
         let pids = tokenizer.encode(&prompt);
         let opts = GenerateOptions {
-            max_new_tokens: 140,
+            max_new_tokens: 190,
             temperature: 0.15,
             top_p: 0.9,
             top_k: 16,

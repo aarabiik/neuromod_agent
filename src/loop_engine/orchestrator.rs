@@ -428,7 +428,7 @@ impl AgentOrchestrator {
                 pids.drain(..pids.len() - max_prompt);
             }
             let opts = crate::model::GenerateOptions {
-                max_new_tokens: 140,
+                max_new_tokens: 190,
                 temperature: if attempt == 0 { 0.15 } else { 0.35 + 0.15 * attempt as f32 },
                 top_p: 0.9,
                 top_k: 24,
