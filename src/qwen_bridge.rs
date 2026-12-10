@@ -39,7 +39,7 @@ impl Default for QwenConfig {
                 r"E:\neuromod_qwen4\model\Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
             ),
             internal_port: 18765,
-            ctx_size: 4096,
+            ctx_size: 8192,
             n_cpu_moe: 28,
             threads: 6,
             enable_reasoning: false,
@@ -446,8 +446,27 @@ impl QwenBridge {
     ) -> Value {
         let mut messages = Vec::with_capacity(history.len() * 2 + 2);
         messages.push(json!({ "role": "system", "content": system_prompt }));
-        let hist_start = history.len().saturating_sub(6);
-        for (u, a) in &history[hist_start..] {
+        // Smart context-budget manager: keep newest turns within ~9,500 chars (~3,200 tokens) so ctx=8192 NEVER overflows!
+        let mut budget_chars = 9500usize.saturating_sub(system_prompt.chars().count() + user_msg.chars().count());
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (idx, (u, a)) in history.iter().rev().take(6).enumerate() {
+            let max_a = if idx == 0 { 2800 } else { 1400 };
+            let a_trim: String = if a.chars().count() > max_a {
+                format!("{}…", a.chars().take(max_a).collect::<String>())
+            } else {
+                a.clone()
+            };
+            let u_trim: String = u.chars().take(1200).collect();
+            let cost = u_trim.chars().count() + a_trim.chars().count();
+            if cost <= budget_chars || kept.is_empty() {
+                budget_chars = budget_chars.saturating_sub(cost);
+                kept.push((u_trim, a_trim));
+            } else {
+                break;
+            }
+        }
+        kept.reverse();
+        for (u, a) in kept {
             messages.push(json!({ "role": "user", "content": u }));
             messages.push(json!({ "role": "assistant", "content": a }));
         }
@@ -505,7 +524,7 @@ impl QwenBridge {
             .post(&url)
             .set("Content-Type", "application/json")
             .send_string(&payload.to_string())
-            .map_err(|e| format!("Qwen4 stream error: {e}"))?;
+            .map_err(|e| match e { ureq::Error::Status(code, r) => format!("Qwen4 HTTP {code}: {}", r.into_string().unwrap_or_default()), other => format!("Qwen4 stream error: {other}") })?;
 
         let mut reader = BufReader::new(resp.into_reader());
         let mut line = String::new();
@@ -551,7 +570,7 @@ impl QwenBridge {
             .post(&url)
             .set("Content-Type", "application/json")
             .send_string(&payload.to_string())
-            .map_err(|e| format!("Qwen4 request error: {e}"))?;
+            .map_err(|e| match e { ureq::Error::Status(code, r) => format!("Qwen4 HTTP {code}: {}", r.into_string().unwrap_or_default()), other => format!("Qwen4 request error: {other}") })?;
         let text = resp.into_string().map_err(|e| e.to_string())?;
         let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let mut lp_acc = LogprobAccumulator::default();
@@ -812,8 +831,9 @@ impl QwenBridge {
         if let Some(mem) = &recalled {
             critic_prompt.push_str(&format!("\nСвязанный след из прошлых разговоров: {mem}"));
         }
+        let recent_hist = &history[history.len().saturating_sub(2)..];
         let (draft_and_critique, dyn1) =
-            self.call_chat_api_plain(critic_sys, history, &critic_prompt, 0.65, 0.90, 560)?;
+            self.call_chat_api_plain(critic_sys, recent_hist, &critic_prompt, 0.65, 0.90, 560)?;
 
         // Stage 2: Execute real Python 3.12 physics calculation if Scientist wrote one!
         let mut calc_output = String::new();
@@ -849,7 +869,7 @@ impl QwenBridge {
         let (temp, top_p, max_tokens) = Self::sampling_for_somatic(somatic_snapshot, false);
         let (reply, inner_thought, dyn2) = self.call_chat_api_stream_lived(
             &synth_sys,
-            history,
+            recent_hist,
             &synth_user,
             temp.clamp(0.45, 0.72),
             top_p,

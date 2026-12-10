@@ -64,7 +64,7 @@ fn parse_args() -> CliArgs {
         port: 8765,
         qwen4: false,
         cpu_moe: None,
-        ctx_size: 4096,
+        ctx_size: 8192,
     };
     let mut i = 2;
     while i < args.len() {
@@ -96,7 +96,7 @@ fn parse_args() -> CliArgs {
             "--port" if i + 1 < args.len() => { cli.port = args[i + 1].parse().unwrap_or(8765); i += 2; }
             "--qwen4" => { cli.qwen4 = true; i += 1; }
             "--cpu-moe" if i + 1 < args.len() => { cli.cpu_moe = args[i + 1].parse().ok(); i += 2; }
-            "--ctx" if i + 1 < args.len() => { cli.ctx_size = args[i + 1].parse().unwrap_or(4096); i += 2; }
+            "--ctx" if i + 1 < args.len() => { cli.ctx_size = args[i + 1].parse().unwrap_or(8192); i += 2; }
             _ => { i += 1; }
         }
     }
