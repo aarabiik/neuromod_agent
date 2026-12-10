@@ -389,7 +389,7 @@ fn test_russian_stemmer_and_qwen4_somatic_bridge() {
     let sys = QwenBridge::build_system_prompt(&som, None);
     assert!(sys.contains("DualWeight") && sys.contains("Барсик") && sys.contains("туман="));
     let (temp_fog, _top_p, max_tok_fog) = QwenBridge::sampling_for_somatic(&som, false);
-    assert!(temp_fog < 0.72 && max_tok_fog <= 1200);
+    assert!(temp_fog < 0.72 && max_tok_fog <= 2048);
 
     // 3. Calm system prompt stays static across turns (for full KV-cache prefix reuse) & calibrated defaults
     let calm = SomaticAffectCore::default();
@@ -482,6 +482,17 @@ fn test_living_mind_amygdala_logprobs_realtime_hrv_and_inner_stream_parser() {
     assert_eq!(in_mal, "Забавный момент.");
     assert_eq!(sp_mal, "Дарова!");
 
+    // Long Cyrillic <inner> (~900 UTF-8 bytes!) must NEVER leak tail or </inner> into spoken reply!
+    let long_cyr = "Я глубоко обдумываю физику вопроса, проверяю реальность без шарлатанства и не придумываю сказки про магниты на столе. Вместо этого хочу честно объяснить, почему квантовый процессор требует криогеники, и предложить настоящую передовую идею аналогового резонансного или Изинг-вычислителя на фазовых осцилляторах и решётке микроконтроллеров.";
+    assert!(long_cyr.len() > 600, "test inner must exceed old 600-byte bug threshold");
+    let mut p_long = InnerTagStreamParser::new();
+    let mut s_long = String::new();
+    p_long.push(&format!("<inner>{long_cyr}</inner>\n\nСлушай, давай честно."), &mut |x| s_long.push_str(x));
+    let (sp_long, in_long) = p_long.finish(&mut |x| s_long.push_str(x));
+    assert_eq!(in_long, long_cyr);
+    assert_eq!(sp_long, "Слушай, давай честно.");
+    assert!(!s_long.contains("</inner>"));
+
     // 5. Real-time 1 Hz physiology: RSA breathing HRV varies pulse second-by-second & cortisol decays slowly
     let mut hrs = Vec::new();
     for _ in 0..8 {
@@ -498,7 +509,7 @@ fn test_living_mind_amygdala_logprobs_realtime_hrv_and_inner_stream_parser() {
     assert!(is_code_request("напиши парсер на C++"));
     assert!(!is_code_request("привет, как ты?"));
     let (_t, _p, max_code) = QwenBridge::sampling_for_somatic(&SomaticAffectCore::new_tabula_rasa(), true);
-    assert_eq!(max_code, 2048);
+    assert_eq!(max_code, 2560);
 }
 
 #[test]

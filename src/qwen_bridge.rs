@@ -160,7 +160,7 @@ impl InnerTagStreamParser {
                     if !after.is_empty() {
                         self.emit_spoken(&after, on_spoken);
                     }
-                } else if self.inner_buf.len() > 600 {
+                } else if self.inner_buf.len() > 2400 {
                     // Safety valve: if model forgot closing tag completely, split on paragraph break!
                     if let Some(p_idx) = self.inner_buf.find("\n\n") {
                         let after = self.inner_buf[p_idx + 2..].to_string();
@@ -424,11 +424,11 @@ impl QwenBridge {
         };
         let top_p = if is_code { 0.90 } else { (0.92 - 0.12 * fog).clamp(0.75, 0.95) };
         let max_tokens = if is_code {
-            2048
+            2560
         } else if fog > 0.60 || somatic.symptoms.motor_freeze > 0.60 {
-            360
+            480
         } else {
-            1200
+            2048
         };
         (temp, top_p, max_tokens)
     }
@@ -871,8 +871,10 @@ pub fn strip_think_tags(raw: &str) -> String {
             break;
         }
     }
-    if let Some(idx) = s.find("</think>") {
-        s = s[idx + "</think>".len()..].to_string();
+    for orphan in ["</think>", "</inner>", "</внутри>"] {
+        if let Some(idx) = s.find(orphan) {
+            s = s[idx + orphan.len()..].to_string();
+        }
     }
     s.trim().to_string()
 }

@@ -122,22 +122,6 @@ fn classify_chat_mode(raw_msg: &str, req_mode: &str) -> (&'static str, String) {
     }
 }
 
-fn build_qwen_dream_prompt(mind: &LivingMind, text: &str, turn_idx: u64) -> String {
-    let emo = mind.state.lock().unwrap().somatic.dominant.as_ru().to_string();
-    let concepts = mind
-        .brain
-        .lock()
-        .map(|b| b.divergent_associations(text, &emo, 9001 + turn_idx * 37, 2))
-        .unwrap_or_default();
-    if concepts.len() >= 2 {
-        format!(
-            "{text}\n(При желании можешь вдохновиться нестандартной связкой из памяти: {} + {}, но главное — дай глубокую, осмысленную и оригинальную идею.)",
-            concepts[0], concepts[1]
-        )
-    } else {
-        text.to_string()
-    }
-}
 fn execute_non_streaming_chat(
     orch_arc: &Arc<Mutex<AgentOrchestrator>>,
     mind: &Arc<LivingMind>,
@@ -241,7 +225,7 @@ fn execute_non_streaming_chat(
         }
         "dream" if mind.qwen.is_some() => {
             let _llm_lock = mind.llm_gate.lock().unwrap();
-            let prompt = build_qwen_dream_prompt(mind, &text, turn_idx);
+            let prompt = text.clone();
             let hist = mind.recent_pairs(6);
             let som_snap = mind.state.lock().unwrap().somatic.clone();
             let qb = mind.qwen.as_ref().unwrap();
@@ -481,11 +465,7 @@ fn handle_connection(
             if mind.qwen.is_some() && (eff_mode == "chat" || eff_mode == "dream") {
                 let _wait_guard = UserWaitingGuard::acquire(&mind);
                 let _llm_lock = mind.llm_gate.lock().unwrap();
-                let prompt = if eff_mode == "dream" {
-                    build_qwen_dream_prompt(&mind, &text, tid)
-                } else {
-                    text.clone()
-                };
+                let prompt = text.clone();
                 let hist = mind.recent_pairs(6);
                 let som_snap = mind.state.lock().unwrap().somatic.clone();
                 let qb = mind.qwen.as_ref().unwrap();
