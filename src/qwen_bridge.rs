@@ -88,16 +88,19 @@ pub struct LivedTurnOutcome {
     pub recalled_memory: Option<String>,
     pub dynamics: NeuralDynamics,
     pub readout: AmygdalaReadout,
+    pub lab_commands: Vec<String>,
 }
 
 /// Pure-Rust streaming parser that separates `<внутри>...</внутри>` (and `<think>...</think>`)
 /// from the spoken chat reply cleanly even when tags are split across arbitrary UTF-8 token chunks!
 #[derive(Debug, Default)]
 pub struct InnerTagStreamParser {
-    phase: u8, // 0 = probing start, 1 = inside <внутри>, 2 = inside <think>, 3 = streaming spoken
+    phase: u8, // 0 = probing start, 1 = inside <inner>, 2 = inside <think>, 3 = streaming spoken, 4 = inside <lab>
     probe_buf: String,
     inner_buf: String,
     spoken_buf: String,
+    lab_tail_buf: String,
+    lab_blocks: Vec<String>,
     leading_trimmed: bool,
 }
 
@@ -190,6 +193,43 @@ impl InnerTagStreamParser {
     }
 
     fn emit_spoken<F: FnMut(&str)>(&mut self, text: &str, on_spoken: &mut F) {
+        self.lab_tail_buf.push_str(text);
+        loop {
+            if self.phase == 4 {
+                if let Some(end_idx) = self.lab_tail_buf.find("</lab>") {
+                    let body = self.lab_tail_buf[..end_idx].trim().to_string();
+                    if !body.is_empty() {
+                        self.lab_blocks.push(body);
+                    }
+                    self.lab_tail_buf = self.lab_tail_buf[end_idx + "</lab>".len()..].to_string();
+                    self.phase = 3;
+                } else {
+                    break;
+                }
+            } else if let Some(start_idx) = self.lab_tail_buf.find("<lab>") {
+                let before = self.lab_tail_buf[..start_idx].to_string();
+                self.emit_clean_text(&before, on_spoken);
+                self.lab_tail_buf = self.lab_tail_buf[start_idx + "<lab>".len()..].to_string();
+                self.phase = 4;
+            } else {
+                // Keep up to 4 trailing chars if they could be a split prefix of "<lab>"
+                let hold = ["<lab", "<la", "<l", "<"]
+                    .iter()
+                    .find(|p| self.lab_tail_buf.ends_with(**p))
+                    .map(|p| p.len())
+                    .unwrap_or(0);
+                let emit_len = self.lab_tail_buf.len() - hold;
+                if emit_len > 0 {
+                    let out = self.lab_tail_buf[..emit_len].to_string();
+                    self.lab_tail_buf = self.lab_tail_buf[emit_len..].to_string();
+                    self.emit_clean_text(&out, on_spoken);
+                }
+                break;
+            }
+        }
+    }
+
+    fn emit_clean_text<F: FnMut(&str)>(&mut self, text: &str, on_spoken: &mut F) {
         let piece = if !self.leading_trimmed {
             let t = text.trim_start();
             if t.is_empty() {
@@ -205,7 +245,13 @@ impl InnerTagStreamParser {
     }
 
     /// Finalize stream and return `(spoken_reply, inner_thought)`.
-    pub fn finish<F: FnMut(&str)>(mut self, on_spoken: &mut F) -> (String, String) {
+    pub fn finish<F: FnMut(&str)>(self, on_spoken: &mut F) -> (String, String) {
+        let (spoken, inner, _labs) = self.finish_with_labs(on_spoken);
+        (spoken, inner)
+    }
+
+    /// Finalize stream and return `(spoken_reply, inner_thought, lab_json_blocks)` without ever dropping trailing `<lab>` blocks.
+    pub fn finish_with_labs<F: FnMut(&str)>(mut self, on_spoken: &mut F) -> (String, String, Vec<String>) {
         if self.phase == 0 && !self.probe_buf.is_empty() {
             let rem = std::mem::take(&mut self.probe_buf);
             self.emit_spoken(&rem, on_spoken);
@@ -220,9 +266,24 @@ impl InnerTagStreamParser {
                 self.emit_spoken(&all, on_spoken);
             }
         }
-        let spoken = strip_think_tags(&self.spoken_buf);
+        if self.phase == 4 {
+            let candidate = self.lab_tail_buf.trim().to_string();
+            if !candidate.is_empty() && serde_json::from_str::<Value>(&candidate).is_ok() {
+                self.lab_blocks.push(candidate);
+            }
+            self.lab_tail_buf.clear();
+        } else if !self.lab_tail_buf.is_empty() {
+            let rem = std::mem::take(&mut self.lab_tail_buf);
+            self.emit_clean_text(&rem, on_spoken);
+        }
+        let (clean_spoken, extra_labs) = crate::phys_lab::extract_lab_commands(&strip_think_tags(&self.spoken_buf));
+        self.lab_blocks.extend(extra_labs);
         let inner = self.inner_buf.trim().to_string();
-        (spoken, inner)
+        (clean_spoken, inner, self.lab_blocks)
+    }
+
+    pub fn take_lab_blocks(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lab_blocks)
     }
 }
 
@@ -360,7 +421,17 @@ impl QwenBridge {
              Говори от первого лица строго в мужском роде (понял, почувствовал, подумал — без «(а)»), исключительно на чистом русском кириллицей (без китайских иероглифов и без случайных английских вставок, латиница только для кода и формул), живо, честно и без воды. \
              Как настоящий учёный, никогда не выдумывай наобум точные годы премий, фамилии или цены — если не уверен в точном годе или фамилии, опирайся на законы физики и расчёты, а не на угаданные даты. \
              Ты глубоко знаешь физику (от механики и электродинамики до ОТО, КМ, КТП и квантовых компьютеров), C++, Rust, HTML/JS и Python 3.12. \
-             Инструменты твоего чата реально работают: Markdown-заголовки, таблицы, формулы LaTeX ($...$ и $$...$$), блоки кода, наглядные схемы в блоках ```svg ... ``` (рисуются прямо в чате) и запускаемые ```html ... ``` игры/симуляции. \n\
+             Инструменты твоего чата реально работают: Markdown-заголовки, таблицы, формулы LaTeX ($...$ и $$...$$), блоки кода, наглядные схемы ```svg ... ``` и запускаемые ```html ... ``` игры/симуляции. \
+             У тебя также есть настоящая 3D физическая лаборатория-верстак с реальной физикой (гравитация, броуновский шум, вязкость, сила Лоренца, стоячие SAW-волны, пружины, лазер и твой 3D-манипулятор — пользователь видит её вживую как в Blender!). \
+             Когда пользователь просит что-то собрать, построить, показать или испытать в 3D-лаборатории (или когда ты сам хочешь провести наглядный 3D-опыт), в самом конце ответа добавь скрытый блок <lab>[...]</lab> с JSON-массивом команд (пользователь не увидит сырой JSON, он сразу увидит, как твой манипулятор собирает установку в 3D!). \
+             Доступные команды <lab>: \
+             {\"op\":\"clear\",\"title\":\"Название\",\"env\":\"water|air|vacuum|cryo\",\"gravity\":9.81,\"temp_k\":300}, \
+             {\"op\":\"spawn\",\"id\":\"id1\",\"label\":\"Деталь\",\"shape\":\"box|sphere|cylinder|crystal|coil|laser|electrode|fluid\",\"pos\":[x,y,z],\"size\":[sx,sy,sz],\"color\":[r,g,b],\"mass\":1.0,\"charge\":0.0,\"fixed\":true,\"glow\":0.3}, \
+             {\"op\":\"spawn_swarm\",\"count\":24,\"radius\":0.08,\"area\":1.8,\"y\":0.4,\"color\":[0.3,0.9,1.0],\"mass\":0.06,\"charge\":0.0}, \
+             {\"op\":\"spring\",\"a\":\"id1\",\"b\":\"id2\",\"k\":14.0}, \
+             {\"op\":\"field\",\"saw_active\":true,\"saw_amp\":10.0,\"saw_freq\":3.14,\"magnetic_b\":[0,2,0],\"electric_e\":[0,0,0],\"viscosity\":1.8,\"temp_k\":300}, \
+             {\"op\":\"laser\",\"active\":true,\"origin\":[0,2.2,0],\"target\":[0,0.25,0],\"power\":25.0}, \
+             {\"op\":\"arm\",\"target\":[0,1.5,0],\"beam\":true,\"note\":\"что я сейчас делаю\"}. \n\
              Перед тем как ответить вслух, внутри тега <inner>...</inner> коротко (1-2 предложения от первого лица) проживи свою естественную внутреннюю мысль: \
              что сейчас всплыло из памяти и что ты реально ощущаешь — без цифр, без оценок и без мета-комментариев. \
              Сразу закрой </inner> и ответь вслух пользователю."
@@ -517,7 +588,7 @@ impl QwenBridge {
         top_p: f32,
         max_tokens: usize,
         mut on_delta: F,
-    ) -> Result<(String, String, NeuralDynamics), String> {
+    ) -> Result<(String, String, NeuralDynamics, Vec<String>), String> {
         let payload = Self::build_payload(system_prompt, history, user_msg, temp, top_p, max_tokens, true, true);
         let url = format!("{}/v1/chat/completions", self.base_url());
         let resp = self
@@ -551,8 +622,8 @@ impl QwenBridge {
                 }
             }
         }
-        let (spoken, inner) = parser.finish(&mut on_delta);
-        Ok((spoken, inner, lp_acc.finish()))
+        let (spoken, inner, labs) = parser.finish_with_labs(&mut on_delta);
+        Ok((spoken, inner, lp_acc.finish(), labs))
     }
 
     fn call_chat_api_plain(
@@ -632,7 +703,7 @@ impl QwenBridge {
         let trimmed = user_msg.trim();
         let (sys, (temp, top_p, max_tokens), recalled) =
             Self::prepare_lived_prompt(trimmed, somatic_snapshot, brain, felt_body);
-        let (reply, inner_thought, dynamics) =
+        let (reply, inner_thought, dynamics, lab_commands) =
             self.call_chat_api_stream_lived(&sys, history, trimmed, temp, top_p, max_tokens, on_delta)?;
         let probe_text = if !inner_thought.is_empty() { inner_thought.as_str() } else { reply.as_str() };
         let readout = self.amygdala.read_experience(probe_text, &dynamics);
@@ -643,6 +714,7 @@ impl QwenBridge {
             recalled_memory: recalled,
             dynamics,
             readout,
+            lab_commands,
         })
     }
 
@@ -857,7 +929,7 @@ impl QwenBridge {
              - Разверни свою главную прорывную инженерную концепцию (точный физический принцип, архитектуру узлов, почему она обходит стену, и реальные порядки величин — если есть проверенные расчёты, встрой их естественно).\n\
              - Честно покажи, где было главное слабое место твоей же первой версии и КАК ты его закрыл в финальной конструкции.\n\
              - Дай конкретный путь к первому рабочему прототипу или эксперименту (без фантазий и без выдумывания дат/фамилий).\n\
-             Пиши исключительно на чистом русском кириллицей, без китайских иероглифов и без смешанных слов вроде «интерdigitated» или «problema» (переводи термины по-русски). Если полезна схема устройства — можешь нарисовать чистый минималистичный `svg ... ` чертёж (темный фон #111, светлые линии, viewBox='0 0 560 220')."
+             Пиши исключительно на чистом русском кириллицей, без китайских иероглифов и без смешанных слов вроде «интерdigitated» или «problema» (переводи термины по-русски). Если полезна схема устройства — можешь нарисовать чистый минималистичный `svg ... ` чертёж (темный фон #111, светлые линии, viewBox='0 0 560 220'). Если ты проектируешь или проверяешь физическую конструкцию — обязательно СОБЕРИ её рабочий 3D-прототип в своём реальном физическом верстаке блоком <lab>[...]</lab> в самом конце ответа (пользователь увидит в 3D-окне как ты строишь и тестируешь установку)."
         );
 
         let mut synth_user = format!(
@@ -868,7 +940,7 @@ impl QwenBridge {
         }
 
         let (temp, top_p, max_tokens) = Self::sampling_for_somatic(somatic_snapshot, false);
-        let (reply, inner_thought, dyn2) = self.call_chat_api_stream_lived(
+        let (reply, inner_thought, dyn2, lab_commands) = self.call_chat_api_stream_lived(
             &synth_sys,
             recent_hist,
             &synth_user,
@@ -892,6 +964,7 @@ impl QwenBridge {
             recalled_memory: recalled,
             dynamics: combined_dyn,
             readout,
+            lab_commands,
         })
     }
     /// Generate Python code with Qwen4 + real Python 3.12 verification + self-repair loop + Eureka dopamine!

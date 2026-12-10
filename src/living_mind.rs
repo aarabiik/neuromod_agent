@@ -9,6 +9,7 @@
 //!   filters noise via `PFC Reality Monitor` (`logprobs`), and feeds accepted thoughts back into STDP synapses.
 
 use crate::brain_arch::{GlobalIgnitionEvent, HumanBrainCore};
+use crate::phys_lab::PhysLab;
 use crate::memory::{BrainBridge, EmbodiedSensorium, SomaticAffectCore};
 use crate::qwen_bridge::{LivedTurnOutcome, QwenBridge};
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,8 @@ pub struct PersistedLivingState {
     #[serde(default)]
     pub sensorium: EmbodiedSensorium,
     #[serde(default)]
+    pub lab: PhysLab,
+    #[serde(default)]
     pub chat_log: Vec<ChatTurnRecord>,
     #[serde(default)]
     pub episodes: Vec<LivedEpisode>,
@@ -75,6 +78,7 @@ impl Default for PersistedLivingState {
             somatic: SomaticAffectCore::new_tabula_rasa(),
             brain_core: HumanBrainCore::default(),
             sensorium: EmbodiedSensorium::default(),
+            lab: PhysLab::default(),
             chat_log: Vec::new(),
             episodes: Vec::new(),
             inner_stream: Vec::new(),
@@ -182,11 +186,50 @@ impl LivingMind {
     /// Current full interoceptive & proprioceptive self-perception string for Broca/PFC awareness.
     pub fn felt_body_string(&self) -> String {
         let st = self.state.lock().unwrap();
-        st.sensorium.felt_self_summary(
+        let body = st.sensorium.felt_self_summary(
             &st.somatic,
             st.brain_core.last_firing_rate_hz,
             st.brain_core.gaba_inhibition,
-        )
+        );
+        format!("{body} {}", st.lab.sensor_perception_line())
+    }
+
+    pub fn lab_frame_json(&self) -> Value {
+        let st = self.state.lock().unwrap();
+        st.lab.frame_json()
+    }
+
+    /// Apply `<lab>...</lab>` JSON commands in real 3D physics & couple physical outcome back to SomaticAffectCore!
+    pub fn apply_lab_commands(&self, blocks: &[String]) -> Vec<String> {
+        let mut reports = Vec::new();
+        if blocks.is_empty() {
+            return reports;
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            for blk in blocks {
+                match st.lab.apply_commands_json(blk) {
+                    Ok(rep) => {
+                        println!("[PhysLab] {rep}");
+                        if st.lab.metrics.overheated_count > 0 {
+                            st.somatic.chem.cortisol = (st.somatic.chem.cortisol + 0.08).min(0.95);
+                            st.somatic.chem.noradrenaline = (st.somatic.chem.noradrenaline + 0.10).min(0.95);
+                        } else if st.lab.metrics.trap_stability >= 0.65 {
+                            let _ = st.somatic.apply_eureka(0.35);
+                        }
+                        st.somatic.recompute_symptoms();
+                        reports.push(rep);
+                    }
+                    Err(e) => {
+                        println!("[PhysLab WARN] {e}");
+                    }
+                }
+            }
+        }
+        if !reports.is_empty() {
+            self.save_state();
+        }
+        reports
     }
 
     pub fn request_shutdown(&self) {
@@ -254,6 +297,13 @@ impl LivingMind {
                 "workspace_energy": bc.ignition_accumulator,
                 "ignition_threshold": bc.ignition_threshold,
                 "prediction_error": bc.last_prediction_error,
+            },
+            "lab": {
+                "title": st.lab.title,
+                "bodies": st.lab.metrics.total_bodies,
+                "overheated": st.lab.metrics.overheated_count,
+                "stability": st.lab.metrics.trap_stability,
+                "action_note": st.lab.arm.action_note,
             }
         })
     }
@@ -429,16 +479,23 @@ impl LivingMind {
     pub fn spawn_living_loops(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::new();
 
-        // Thread 1: Continuous 10 Hz Real-Time Spiking Brain + Autonomic Body + Tactile Decay (ZERO timers!)
+        // Thread 1: Continuous 20 Hz 3D PhysLab + 10 Hz Spiking Brain + Autonomic Body (ZERO timers!)
         let m1 = Arc::clone(self);
         handles.push(thread::spawn(move || {
+            let mut sub_tick = 0u8;
             while !m1.shutdown.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(100));
+                thread::sleep(Duration::from_millis(50));
                 if m1.shutdown.load(Ordering::Relaxed) {
                     break;
                 }
+                sub_tick = sub_tick.wrapping_add(1);
+                let run_brain = (sub_tick % 2) == 0;
                 let maybe_ignition = {
                     let Ok(mut st) = m1.state.lock() else { continue };
+                    st.lab.step(0.05);
+                    if !run_brain {
+                        continue;
+                    }
                     st.sensorium.tick(0.1);
                     let gpu_t = st.sensorium.hardware.gpu_temp_c;
                     let mela = st.sensorium.hardware.melatonin;
@@ -540,11 +597,13 @@ impl LivingMind {
                     let (som_snap, felt_body, recent_thoughts, recent_chat) = {
                         let st = m2.state.lock().unwrap();
                         let som_snap = st.somatic.clone();
-                        let felt = st.sensorium.felt_self_summary(
+                        let mut felt = st.sensorium.felt_self_summary(
                             &st.somatic,
                             st.brain_core.last_firing_rate_hz,
                             st.brain_core.gaba_inhibition,
                         );
+                        felt.push(' ');
+                        felt.push_str(&st.lab.sensor_perception_line());
                         let ths: Vec<String> = st.inner_stream.iter().rev().take(4).rev().map(|r| r.thought.clone()).collect();
                         let ch: Vec<(String, String)> = st.chat_log.iter().rev().take(2).rev().map(|r| (r.user.clone(), r.assistant.clone())).collect();
                         (som_snap, felt, ths, ch)

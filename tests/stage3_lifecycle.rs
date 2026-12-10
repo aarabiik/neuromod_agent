@@ -648,3 +648,76 @@ fn test_embodied_sensorium_pfc_reality_monitor_and_boredom_habituation() {
     assert!(neuromod_agent::qwen_bridge::is_invention_request("придумай как можно создать нано технологии тони старка"));
     assert!(!neuromod_agent::qwen_bridge::is_invention_request("привет, как ты себя чувствуешь?"));
 }
+#[test]
+fn test_phys_lab_real_3d_physics_lorentz_saw_laser_and_commands() {
+    use neuromod_agent::phys_lab::PhysLab;
+
+    // 1. Default SAW demo runs stably at 20 Hz with finite coordinates
+    let mut lab = PhysLab::new_saw_demo();
+    assert!(lab.bodies.len() >= 25);
+    for _ in 0..60 {
+        lab.step(0.05);
+    }
+    assert!(lab.metrics.sim_time_s >= 2.9);
+    assert!(lab.bodies.iter().all(|b| b.pos.iter().all(|x| x.is_finite()) && b.vel.iter().all(|v| v.is_finite())));
+    assert!(lab.sensor_perception_line().contains("SAW=вкл"));
+
+    // 2. Real Lorentz force q*(v x B): v=(2,0,0), B=(0,4,0), q=+1 => F_z = +8 => vel[2] > 0
+    let rep = lab
+        .apply_commands_json(r#"[
+            {"op":"clear","title":"Lorentz Test","env":"vacuum","gravity":0.0,"temp_k":0.01},
+            {"op":"field","magnetic_b":[0,4,0],"viscosity":0.0},
+            {"op":"spawn","id":"ion","shape":"sphere","pos":[0,1.0,0],"vel":[2.0,0.0,0.0],"size":[0.2,0.2,0.2],"mass":1.0,"charge":1.0}
+        ]"#)
+        .expect("lorentz cmd");
+    assert!(rep.contains("Lorentz Test"));
+    let ion = lab.bodies.iter().find(|b| b.id == "ion").unwrap();
+    assert!(ion.vel[2] > 0.5, "Expected +Z Lorentz deflection, got {:?}", ion.vel);
+
+    // 3. Soft-sphere collision repulsion pushes overlapping spheres APART (regression test!)
+    lab.apply_commands_json(r#"[
+        {"op":"clear","title":"Collision","env":"vacuum","gravity":0.0,"temp_k":0.01},
+        {"op":"field","viscosity":0.0},
+        {"op":"spawn","id":"a","shape":"sphere","pos":[-0.05,1.0,0],"size":[0.4,0.4,0.4],"mass":0.5},
+        {"op":"spawn","id":"b","shape":"sphere","pos":[0.05,1.0,0],"size":[0.4,0.4,0.4],"mass":0.5}
+    ]"#)
+    .expect("collision cmd");
+    let xa = lab.bodies.iter().find(|b| b.id == "a").unwrap().pos[0];
+    let xb = lab.bodies.iter().find(|b| b.id == "b").unwrap().pos[0];
+    assert!(xb - xa > 0.14, "Overlapping spheres must repel apart, got dx={}", xb - xa);
+
+    // 4. Laser thermal ODE physically heats target above max_temp_k and sets overheated_count
+    lab.apply_commands_json(r#"[
+        {"op":"clear","title":"Laser Heat","env":"air","gravity":0.0,"temp_k":300.0},
+        {"op":"spawn","id":"target","shape":"box","pos":[0,0.3,0],"size":[0.5,0.2,0.5],"fixed":true,"max_temp_k":420.0},
+        {"op":"laser","active":true,"origin":[0,2.2,0],"target":[0,0.3,0],"power":160.0}
+    ]"#)
+    .expect("laser cmd");
+    for _ in 0..30 {
+        lab.step(0.05);
+    }
+    assert!(lab.metrics.overheated_count >= 1, "Expected thermal overheat, max_T={}", lab.metrics.max_temp_k);
+    assert!(lab.metrics.max_temp_k > 420.0);
+}
+
+#[test]
+fn test_lab_tag_streaming_parser_hides_json_and_extracts_blocks() {
+    use neuromod_agent::qwen_bridge::InnerTagStreamParser;
+
+    let mut parser = InnerTagStreamParser::new();
+    let mut streamed = String::new();
+    let raw = "<inner>Проверю магнитную ловушку на стенде.</inner>Запускаю стенд!\n<lab>[{\"op\":\"laser\",\"active\":true,\"power\":45}]</lab>\nГотово.";
+    // Feed in tiny 3-char chunks to split right across <lab> and </lab>!
+    let chars: Vec<char> = raw.chars().collect();
+    for ch in chars.chunks(3) {
+        let s: String = ch.iter().collect();
+        parser.push(&s, &mut |d| streamed.push_str(d));
+    }
+    let (spoken, inner, labs) = parser.finish_with_labs(&mut |d| streamed.push_str(d));
+    assert_eq!(inner, "Проверю магнитную ловушку на стенде.");
+    assert!(!streamed.contains("<lab>") && !streamed.contains("laser"), "streamed leaked lab JSON: {streamed}");
+    assert!(!spoken.contains("<lab>") && !spoken.contains("laser"), "spoken leaked lab JSON: {spoken}");
+    assert!(spoken.contains("Запускаю стенд!") && spoken.contains("Готово."));
+    assert_eq!(labs.len(), 1);
+    assert!(labs[0].contains("\"op\":\"laser\""));
+}

@@ -237,7 +237,7 @@ fn execute_non_streaming_chat(
                 }
             }, |_| {}) {
                 Ok(out) => {
-                    mind.commit_lived_turn(&raw_msg, &out, true);
+                    let _ = mind.apply_lab_commands(&out.lab_commands); mind.commit_lived_turn(&raw_msg, &out, true);
                     json!({
                         "reply": out.reply,
                         "used_memory": out.used_memory,
@@ -268,7 +268,7 @@ fn execute_non_streaming_chat(
             let qb = mind.qwen.as_ref().unwrap();
             let felt = mind.felt_body_string(); match qb.generate_lived_turn_stream(&text, &hist, &som_snap, &mind.brain, Some(&felt), |_| {}) {
                 Ok(out) => {
-                    mind.commit_lived_turn(&raw_msg, &out, false);
+                    let _ = mind.apply_lab_commands(&out.lab_commands); mind.commit_lived_turn(&raw_msg, &out, false);
                     json!({
                         "reply": out.reply,
                         "used_memory": out.used_memory,
@@ -331,6 +331,29 @@ fn handle_connection(
         }
         ("GET", "/api/brain") => {
             let payload = mind.brain_telemetry_json().to_string();
+            write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+        }
+        ("GET", "/api/lab") => {
+            let payload = mind.lab_frame_json().to_string();
+            write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+        }
+        ("GET", "/api/lab-stream") => {
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+            if !begin_sse_response(&mut stream) {
+                return;
+            }
+            while !mind.shutdown.load(Ordering::Relaxed) {
+                let frame = mind.lab_frame_json();
+                if !write_sse_event(&mut stream, "lab", &frame) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(55));
+            }
+        }
+        ("POST", "/api/lab/cmd") => {
+            let raw = String::from_utf8_lossy(&body).to_string();
+            let reps = mind.apply_lab_commands(&[raw]);
+            let payload = json!({ "ok": !reps.is_empty(), "reports": reps, "lab": mind.lab_frame_json() }).to_string();
             write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
         }
         ("POST", "/api/sense") => {
@@ -492,10 +515,13 @@ fn handle_connection(
                 };
                 match res {
                     Ok(out) => {
+                        let lab_reports = mind.apply_lab_commands(&out.lab_commands);
                         mind.commit_lived_turn(&raw_msg, &out, eff_mode == "dream");
                         let _ = write_sse_event(&mut stream, "done", &json!({
                             "reply": out.reply,
                             "used_memory": out.used_memory,
+                            "lab_updated": !lab_reports.is_empty(),
+                            "lab_reports": lab_reports,
                             "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
                             "status": status_payload(&mind, model_params),
                         }));
