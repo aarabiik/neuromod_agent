@@ -636,4 +636,15 @@ fn test_embodied_sensorium_pfc_reality_monitor_and_boredom_habituation() {
     let (nodes, edges) = brain.export_dmn_subgraph(20);
     assert!(!nodes.iter().any(|n| n == "котором" || n == "которых" || n == "например" || n == "один"));
     assert!(edges.len() <= nodes.len() * 5);
+
+    // 6. CJK detector, sentence completion trimmer, and Prefrontal Scientist trigger
+    assert!(neuromod_agent::qwen_bridge::has_cjk("Есть的方向 и настоящий纳米技术"));
+    assert!(!neuromod_agent::qwen_bridge::has_cjk("Чистый русский текст с формулой E = mc^2."));
+    assert!(!QwenBridge::pfc_accepts_thought("Наноробот на共振ной сборке работает чисто и ровно.", &good_lp, &[]));
+    assert_eq!(
+        neuromod_agent::qwen_bridge::trim_to_complete_sentence("Первая цельная мысль. Вторая оборвалась на слове без"),
+        "Первая цельная мысль."
+    );
+    assert!(neuromod_agent::qwen_bridge::is_invention_request("придумай как можно создать нано технологии тони старка"));
+    assert!(!neuromod_agent::qwen_bridge::is_invention_request("привет, как ты себя чувствуешь?"));
 }

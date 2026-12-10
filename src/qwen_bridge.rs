@@ -357,7 +357,8 @@ impl QwenBridge {
         let mut sys = String::from(
             "Ты — DualWeight, живой локальный нейро-символьный разум на Rust, живущий прямо на этом компьютере. \
              Никогда не представляйся Qwen, Alibaba или облачным ботом и не пиши шаблонные фразы «как языковая модель». \
-             Говори от первого лица строго в мужском роде (понял, почувствовал, подумал — без «(а)»), на чистом и естественном русском (на «ты»), живо, честно и без воды. \
+             Говори от первого лица строго в мужском роде (понял, почувствовал, подумал — без «(а)»), исключительно на чистом русском кириллицей (без китайских иероглифов и без случайных английских вставок, латиница только для кода и формул), живо, честно и без воды. \
+             Как настоящий учёный, никогда не выдумывай наобум точные годы премий, фамилии или цены — если не уверен в точном годе или фамилии, опирайся на законы физики и расчёты, а не на угаданные даты. \
              Ты глубоко знаешь физику (от механики и электродинамики до ОТО, КМ, КТП и квантовых компьютеров), C++, Rust, HTML/JS и Python 3.12.\n\
              Перед тем как ответить вслух, внутри тега <inner>...</inner> коротко (1-2 предложения от первого лица) проживи свою естественную внутреннюю мысль: \
              что сейчас всплыло из памяти и что ты реально ощущаешь — без цифр, без оценок и без мета-комментариев. \
@@ -458,7 +459,9 @@ impl QwenBridge {
             "top_p": top_p,
             "top_k": 20,
             "min_p": 0.01,
-            "presence_penalty": 1.5,
+            "presence_penalty": 0.45,
+            "repeat_penalty": 1.07,
+            "repeat_last_n": 128,
             "max_tokens": max_tokens,
             "stream": stream
         });
@@ -644,7 +647,7 @@ impl QwenBridge {
     /// numeric gibberish, prompt echoes, and repetitive thought loops BEFORE they enter memory or UI!
     pub fn pfc_accepts_thought(text: &str, dynamics: &NeuralDynamics, recent_thoughts: &[String]) -> bool {
         let t = text.trim();
-        if t.chars().count() < 24 {
+        if t.chars().count() < 24 || has_cjk(t) {
             return false;
         }
         // Empirical 10-minute finding: digit hallucinations have H > 1.65 or S > 1.75 while coherent thoughts stay ~0.85..1.35!
@@ -749,7 +752,7 @@ impl QwenBridge {
 
         let prompt = format!("{ctx}\nПродолжи свою внутреннюю нить мысли дальше:");
         let temp = (0.68 - 0.16 * somatic_snapshot.symptoms.cognitive_fog).clamp(0.42, 0.78);
-        let (raw, dynamics) = self.call_chat_api_plain(sys, &[], &prompt, temp, 0.90, 110)?;
+        let (raw, dynamics) = self.call_chat_api_plain(sys, &[], &prompt, temp, 0.90, 145)?;
 
         // Clean stray markdown backticks, quotes, or trailing partial fragments
         let cleaned = raw
@@ -762,6 +765,7 @@ impl QwenBridge {
             .trim_start_matches('—')
             .trim()
             .to_string();
+        let cleaned = trim_to_complete_sentence(&cleaned);
 
         if !Self::pfc_accepts_thought(&cleaned, &dynamics, recent_thoughts) {
             println!(
@@ -775,6 +779,99 @@ impl QwenBridge {
 
         let readout = self.amygdala.read_experience(&cleaned, &dynamics);
         Ok(Some((cleaned, dynamics, readout)))
+    }
+    /// 3-Stage Prefrontal Scientist Engine (First-Principles Invention -> Ruthless Physics Falsification + Python 3.12 Calc -> Breakthrough Synthesis).
+    /// Replaces shallow 1-pass textbook summaries with genuine scientific R&D reasoning:
+    /// 1) Hidden First-Principles Hypothesis + Ruthless Physics Critic (checks k_B*T, Reynolds/viscosity, energy dissipation, decoherence, scaling) + optional Python 3.12 order-of-magnitude check.
+    /// 2) Real sandboxed `python.exe -I -S` execution of any physics calculation block from Stage 1.
+    /// 3) Live SSE-streamed final breakthrough engineering synthesis grounded in real numbers and closed physical loopholes!
+    pub fn generate_scientific_invention_stream<F: FnMut(&str), S: FnMut(&str)>(
+        &self,
+        user_msg: &str,
+        history: &[(String, String)],
+        somatic_snapshot: &SomaticAffectCore,
+        brain: &Arc<Mutex<BrainBridge>>,
+        felt_body: Option<&str>,
+        mut on_stage_note: S,
+        on_delta: F,
+    ) -> Result<LivedTurnOutcome, String> {
+        let trimmed = user_msg.trim();
+        let recalled = Self::recall_lived_memory(brain, trimmed);
+
+        // Stage 1: Hidden Scientist Hypothesis + Ruthless Physics Critic + Optional Python 3.12 Calculation
+        on_stage_note("Разбираю задачу до первых принципов физики, ищу скрытые дыры и проверяю порядки величин…");
+        let critic_sys = "Ты — внутренний научный контур (учёный-физик уровня Фейнмана + жёсткий рецензент-инженер). \
+                          Пиши строго на чистом русском (без китайских иероглифов и без выдуманных дат премий). \
+                          НЕ пиши школьный пересказ и НЕ повторяй банальности из Википедии. \
+                          Сделай строго 3 коротких внутренних шага:\n\
+                          1) ФИЗИЧЕСКИЙ ПРЕДЕЛ: какие фундаментальные законы ломают наивную идею (энергия, энтропия, k_B*T, вязкость/число Рейнольдса, декогеренция, теплоотвод, прочность)?\n\
+                          2) ПРОРЫВНОЙ ОБХОД (ГИПОТЕЗА): предложи ОДИН по-настоящему оригинальный, физически строгий инженерный механизм, который не борется с этой помехой в лоб, а использует её или меняет масштаб/физический принцип.\n\
+                          3) ЖЁСТКАЯ САМОКРИТИКА + ПРИКИДКА: найди самое слабое место В СВОЕЙ ЖЕ гипотезе (где она сломается на практике!) и придумай конкретное инженерное закрытие этой дыры. Если полезно проверить порядок величины (энергию, силу, частоту, тепло, масштаб) — добавь короткий чистый блок ```python ... ``` (только math, print 2-3 числа).";
+
+        let mut critic_prompt = format!("Задача на изобретение:\n{trimmed}");
+        if let Some(mem) = &recalled {
+            critic_prompt.push_str(&format!("\nСвязанный след из прошлых разговоров: {mem}"));
+        }
+        let (draft_and_critique, dyn1) =
+            self.call_chat_api_plain(critic_sys, history, &critic_prompt, 0.65, 0.90, 560)?;
+
+        // Stage 2: Execute real Python 3.12 physics calculation if Scientist wrote one!
+        let mut calc_output = String::new();
+        if let Some(py_code) = extract_python_code(&draft_and_critique) {
+            on_stage_note("Проверяю физические расчёты и порядки величин в Python 3.12…");
+            let vr = verify_python_code(&py_code, None, 2500);
+            if vr.ok && !vr.stdout.trim().is_empty() {
+                calc_output = vr.stdout.trim().chars().take(450).collect();
+                println!("[PrefrontalScientist • Python 3.12 Calc OK] {calc_output}");
+            }
+        }
+
+        // Stage 3: Breakthrough Synthesis streamed live to user!
+        on_stage_note("Синтезирую доработанную инженерную архитектуру после физической критики…");
+        let mut synth_sys = Self::build_system_prompt_with_body(somatic_snapshot, recalled.as_deref(), felt_body);
+        synth_sys.push_str(
+            "\n\nРежим учёного-изобретателя: ты уже провёл внутренний разбор до первых принципов и жёсткую самокритику. \
+             Теперь дай собеседнику сильный, глубокий, оригинальный ответ уровня ведущего R&D-физика — НЕ скучный пересказ Википедии:\n\
+             - Кратко и честно назови главную физическую стену наивной идеи.\n\
+             - Разверни свою главную прорывную инженерную концепцию (точный физический принцип, архитектуру узлов, почему она обходит стену, и реальные порядки величин — если есть проверенные расчёты, встрой их естественно).\n\
+             - Честно покажи, где было главное слабое место твоей же первой версии и КАК ты его закрыл в финальной конструкции.\n\
+             - Дай конкретный путь к первому рабочему прототипу или эксперименту (без фантазий и без выдумывания дат/фамилий).\n\
+             Пиши исключительно на чистом русском кириллицей, без единого китайского иероглифа."
+        );
+
+        let mut synth_user = format!(
+            "Вопрос собеседника: {trimmed}\n\n[Твой внутренний научный черновик и самокритика — не копируй сырым текстом, а синтезируй в сильный цельный ответ]:\n{draft_and_critique}"
+        );
+        if !calc_output.is_empty() {
+            synth_user.push_str(&format!("\n\n[Реальный результат расчёта в Python 3.12]:\n{calc_output}"));
+        }
+
+        let (temp, top_p, max_tokens) = Self::sampling_for_somatic(somatic_snapshot, false);
+        let (reply, inner_thought, dyn2) = self.call_chat_api_stream_lived(
+            &synth_sys,
+            history,
+            &synth_user,
+            temp.clamp(0.45, 0.72),
+            top_p,
+            max_tokens.max(2048),
+            on_delta,
+        )?;
+
+        let combined_dyn = if dyn2.n_tokens > 0 { dyn2 } else { dyn1 };
+        let probe = if !inner_thought.is_empty() { inner_thought.as_str() } else { reply.as_str() };
+        let readout = self.amygdala.read_experience(probe, &combined_dyn);
+        Ok(LivedTurnOutcome {
+            reply,
+            inner_thought: if inner_thought.is_empty() {
+                "Пробил гипотезу физикой и собрал рабочую инженерную архитектуру.".to_string()
+            } else {
+                inner_thought
+            },
+            used_memory: recalled.is_some(),
+            recalled_memory: recalled,
+            dynamics: combined_dyn,
+            readout,
+        })
     }
     /// Generate Python code with Qwen4 + real Python 3.12 verification + self-repair loop + Eureka dopamine!
     pub fn chat_verified_python(
@@ -900,4 +997,38 @@ pub fn strip_inner_and_think_tags(raw: &str) -> (String, String) {
         }
     }
     (s.trim().to_string(), inner)
+}
+
+/// Detect scientific/engineering invention requests that deserve the 3-stage Prefrontal Scientist cycle!
+pub fn is_invention_request(msg: &str) -> bool {
+    let lc = msg.to_lowercase().replace('ё', "е");
+    let cues = [
+        "придумай", "изобрети", "спроектируй", "разработай", "как создать",
+        "как собрать", "как улучшить", "как доделать", "как сделать лучше",
+        "новую технологи", "новое изобретен", "нечто подобн", "альтернатив",
+    ];
+    cues.iter().any(|c| lc.contains(c))
+}
+
+/// Detect CJK Unified Ideographs (Chinese/Japanese characters that must never leak into Russian prose).
+pub fn has_cjk(s: &str) -> bool {
+    s.chars().any(|c| matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF))
+}
+
+/// Trim an unfinished trailing clause to the last complete sentence boundary (`.`, `!`, `?`, `…`).
+pub fn trim_to_complete_sentence(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') || trimmed.ends_with('…') {
+        return trimmed.to_string();
+    }
+    if let Some(pos) = trimmed.rfind(|c| matches!(c, '.' | '!' | '?' | '…')) {
+        let end = pos + trimmed[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        if end >= trimmed.len() / 4 && trimmed[..end].chars().count() >= 18 {
+            return trimmed[..end].trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }

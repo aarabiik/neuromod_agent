@@ -107,7 +107,7 @@ fn classify_chat_mode(raw_msg: &str, req_mode: &str) -> (&'static str, String) {
         ("py", rest.trim().to_string())
     } else if raw_msg.starts_with("/invent-py") || raw_msg.starts_with("/invent_py") || looks_like_io_spec {
         ("invent", raw_msg.to_string())
-    } else if raw_msg.starts_with("/dream ") || (req_mode == "chat" && ImaginationEngine::is_creative_request(raw_msg)) {
+    } else if raw_msg.starts_with("/dream ") || (req_mode == "chat" && (ImaginationEngine::is_creative_request(raw_msg) || crate::qwen_bridge::is_invention_request(raw_msg))) {
         ("dream", raw_msg.to_string())
     } else if req_mode == "chat" && looks_like_py_task {
         ("py", raw_msg.to_string())
@@ -229,7 +229,13 @@ fn execute_non_streaming_chat(
             let hist = mind.recent_pairs(6);
             let som_snap = mind.state.lock().unwrap().somatic.clone();
             let qb = mind.qwen.as_ref().unwrap();
-            let felt = mind.felt_body_string(); match qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |_| {}) {
+            let felt = mind.felt_body_string();
+            match qb.generate_scientific_invention_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |note| {
+                if let Ok(mut st) = mind.state.lock() {
+                    st.somatic.current_thought = note.to_string();
+                    st.somatic.current_thought_source = "диалог".to_string();
+                }
+            }, |_| {}) {
                 Ok(out) => {
                     mind.commit_lived_turn(&raw_msg, &out, true);
                     json!({
@@ -469,9 +475,21 @@ fn handle_connection(
                 let hist = mind.recent_pairs(6);
                 let som_snap = mind.state.lock().unwrap().somatic.clone();
                 let qb = mind.qwen.as_ref().unwrap();
-                let felt = mind.felt_body_string(); let res = qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |delta| {
-                    let _ = write_sse_event(&mut stream, "delta", &json!({ "t": delta }));
-                });
+                let felt = mind.felt_body_string();
+                let res = if eff_mode == "dream" {
+                    qb.generate_scientific_invention_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |note| {
+                        if let Ok(mut st) = mind.state.lock() {
+                            st.somatic.current_thought = note.to_string();
+                            st.somatic.current_thought_source = "диалог".to_string();
+                        }
+                    }, |delta| {
+                        let _ = write_sse_event(&mut stream, "delta", &json!({ "t": delta }));
+                    })
+                } else {
+                    qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |delta| {
+                        let _ = write_sse_event(&mut stream, "delta", &json!({ "t": delta }));
+                    })
+                };
                 match res {
                     Ok(out) => {
                         mind.commit_lived_turn(&raw_msg, &out, eff_mode == "dream");
