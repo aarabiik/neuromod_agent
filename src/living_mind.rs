@@ -610,8 +610,11 @@ impl LivingMind {
                     };
 
                     match qb.continue_stream_of_thought(&ign, &som_snap, &felt_body, &recent_thoughts, &recent_chat) {
-                        Ok(Some((thought, dynamics, readout))) => {
+                        Ok(Some((thought, dynamics, readout, lab_cmds))) => {
                             if !m2.shutdown.load(Ordering::Relaxed) {
+                                if !lab_cmds.is_empty() {
+                                    let _ = m2.apply_lab_commands(&lab_cmds);
+                                }
                                 let ts = now_epoch_secs();
                                 let valence = (readout.warmth_joy + 0.5 * readout.curiosity_drive)
                                     - (readout.loss_pain + 0.6 * readout.alarm_threat);

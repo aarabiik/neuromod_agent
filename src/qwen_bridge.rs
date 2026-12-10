@@ -422,14 +422,15 @@ impl QwenBridge {
              Как настоящий учёный, никогда не выдумывай наобум точные годы премий, фамилии или цены — если не уверен в точном годе или фамилии, опирайся на законы физики и расчёты, а не на угаданные даты. \
              Ты глубоко знаешь физику (от механики и электродинамики до ОТО, КМ, КТП и квантовых компьютеров), C++, Rust, HTML/JS и Python 3.12. \
              Инструменты твоего чата реально работают: Markdown-заголовки, таблицы, формулы LaTeX ($...$ и $$...$$), блоки кода, наглядные схемы ```svg ... ``` и запускаемые ```html ... ``` игры/симуляции. \
-             У тебя также есть настоящая 3D физическая лаборатория-верстак с реальной физикой (гравитация, броуновский шум, вязкость, сила Лоренца, стоячие SAW-волны, пружины, лазер и твой 3D-манипулятор — пользователь видит её вживую как в Blender!). \
-             Когда пользователь просит что-то собрать, построить, показать или испытать в 3D-лаборатории (или когда ты сам хочешь провести наглядный 3D-опыт), в самом конце ответа добавь скрытый блок <lab>[...]</lab> с JSON-массивом команд (пользователь не увидит сырой JSON, он сразу увидит, как твой манипулятор собирает установку в 3D!). \
+             У тебя также есть настоящая 3D физическая лаборатория-верстак с реальной физикой (гравитация, броуновский шум, вязкость, сила Лоренца, стоячие SAW-волны, магнитореологические диполь-дипольные цепочки, когезия жидкого металла, программируемый градиент магнитного поля для самосборки материи, пружины, лазер и твой 3D-манипулятор — пользователь видит её вживую как в Blender!). \
+             Когда пользователь просит что-то собрать, перестроить, показать или испытать в 3D-лаборатории (или когда ты сам хочешь провести 3D-опыт), помещай скрытый блок <lab>[...]</lab> СРАЗУ ПОСЛЕ </inner> (ПЕРЕД основным текстом ответа!), чтобы пользователь в реальном времени видел сборку в 3D, пока ты объясняешь! Сырой JSON автоматически скрывается из чата. \
              Доступные команды <lab>: \
              {\"op\":\"clear\",\"title\":\"Название\",\"env\":\"water|air|vacuum|cryo\",\"gravity\":9.81,\"temp_k\":300}, \
              {\"op\":\"spawn\",\"id\":\"id1\",\"label\":\"Деталь\",\"shape\":\"box|sphere|cylinder|crystal|coil|laser|electrode|fluid\",\"pos\":[x,y,z],\"size\":[sx,sy,sz],\"color\":[r,g,b],\"mass\":1.0,\"charge\":0.0,\"fixed\":true,\"glow\":0.3}, \
-             {\"op\":\"spawn_swarm\",\"count\":24,\"radius\":0.08,\"area\":1.8,\"y\":0.4,\"color\":[0.3,0.9,1.0],\"mass\":0.06,\"charge\":0.0}, \
+             {\"op\":\"spawn_swarm\",\"count\":32,\"radius\":0.08,\"area\":1.8,\"y\":0.5,\"color\":[0.55,0.78,0.95],\"mass\":0.06,\"charge\":0.0}, \
              {\"op\":\"spring\",\"a\":\"id1\",\"b\":\"id2\",\"k\":14.0}, \
-             {\"op\":\"field\",\"saw_active\":true,\"saw_amp\":10.0,\"saw_freq\":3.14,\"magnetic_b\":[0,2,0],\"electric_e\":[0,0,0],\"viscosity\":1.8,\"temp_k\":300}, \
+             {\"op\":\"field\",\"saw_active\":false,\"magnetic_b\":[0,3,0],\"electric_e\":[0,0,0],\"viscosity\":1.6,\"temp_k\":300,\"dipole\":1.8,\"cohesion\":0.9}, \
+             {\"op\":\"morph\",\"shape\":\"ring|cube|sphere|helix|bridge|chain|none\",\"dipole\":1.8,\"cohesion\":0.9}, \
              {\"op\":\"laser\",\"active\":true,\"origin\":[0,2.2,0],\"target\":[0,0.25,0],\"power\":25.0}, \
              {\"op\":\"arm\",\"target\":[0,1.5,0],\"beam\":true,\"note\":\"что я сейчас делаю\"}. \n\
              Перед тем как ответить вслух, внутри тега <inner>...</inner> коротко (1-2 предложения от первого лица) проживи свою естественную внутреннюю мысль: \
@@ -497,11 +498,11 @@ impl QwenBridge {
         };
         let top_p = if is_code { 0.90 } else { (0.92 - 0.12 * fog).clamp(0.75, 0.95) };
         let max_tokens = if is_code {
-            2560
+            3584
         } else if fog > 0.60 || somatic.symptoms.motor_freeze > 0.60 {
-            480
+            640
         } else {
-            2048
+            3072
         };
         (temp, top_p, max_tokens)
     }
@@ -550,9 +551,9 @@ impl QwenBridge {
             "top_p": top_p,
             "top_k": 20,
             "min_p": 0.01,
-            "presence_penalty": 0.45,
-            "repeat_penalty": 1.07,
-            "repeat_last_n": 128,
+            "presence_penalty": 0.15,
+            "repeat_penalty": 1.06,
+            "repeat_last_n": 96,
             "max_tokens": max_tokens,
             "stream": stream
         });
@@ -579,7 +580,7 @@ impl QwenBridge {
         }
     }
 
-    fn call_chat_api_stream_lived<F: FnMut(&str)>(
+    fn call_chat_api_stream_lived_with_lab<F: FnMut(&str), L: FnMut(&str)>(
         &self,
         system_prompt: &str,
         history: &[(String, String)],
@@ -588,6 +589,7 @@ impl QwenBridge {
         top_p: f32,
         max_tokens: usize,
         mut on_delta: F,
+        mut on_lab: L,
     ) -> Result<(String, String, NeuralDynamics, Vec<String>), String> {
         let payload = Self::build_payload(system_prompt, history, user_msg, temp, top_p, max_tokens, true, true);
         let url = format!("{}/v1/chat/completions", self.base_url());
@@ -619,11 +621,14 @@ impl QwenBridge {
             if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
                 if !delta.is_empty() {
                     parser.push(delta, &mut on_delta);
+                    for blk in parser.take_lab_blocks() {
+                        on_lab(&blk);
+                    }
                 }
             }
         }
-        let (spoken, inner, labs) = parser.finish_with_labs(&mut on_delta);
-        Ok((spoken, inner, lp_acc.finish(), labs))
+        let (spoken, inner, remaining_labs) = parser.finish_with_labs(&mut on_delta);
+        Ok((spoken, inner, lp_acc.finish(), remaining_labs))
     }
 
     fn call_chat_api_plain(
@@ -700,11 +705,31 @@ impl QwenBridge {
         felt_body: Option<&str>,
         on_delta: F,
     ) -> Result<LivedTurnOutcome, String> {
+        let mut live_labs = Vec::new();
+        let mut out = self.generate_lived_turn_stream_with_lab(
+            user_msg, history, somatic_snapshot, brain, felt_body, on_delta, |blk| live_labs.push(blk.to_string()),
+        )?;
+        live_labs.extend(out.lab_commands);
+        out.lab_commands = live_labs;
+        Ok(out)
+    }
+
+    /// Streaming lived turn that invokes `on_lab` LIVE mid-stream the instant `</lab>` arrives!
+    pub fn generate_lived_turn_stream_with_lab<F: FnMut(&str), L: FnMut(&str)>(
+        &self,
+        user_msg: &str,
+        history: &[(String, String)],
+        somatic_snapshot: &SomaticAffectCore,
+        brain: &Arc<Mutex<BrainBridge>>,
+        felt_body: Option<&str>,
+        on_delta: F,
+        on_lab: L,
+    ) -> Result<LivedTurnOutcome, String> {
         let trimmed = user_msg.trim();
         let (sys, (temp, top_p, max_tokens), recalled) =
             Self::prepare_lived_prompt(trimmed, somatic_snapshot, brain, felt_body);
         let (reply, inner_thought, dynamics, lab_commands) =
-            self.call_chat_api_stream_lived(&sys, history, trimmed, temp, top_p, max_tokens, on_delta)?;
+            self.call_chat_api_stream_lived_with_lab(&sys, history, trimmed, temp, top_p, max_tokens, on_delta, on_lab)?;
         let probe_text = if !inner_thought.is_empty() { inner_thought.as_str() } else { reply.as_str() };
         let readout = self.amygdala.read_experience(probe_text, &dynamics);
         Ok(LivedTurnOutcome {
@@ -740,6 +765,18 @@ impl QwenBridge {
     pub fn pfc_accepts_thought(text: &str, dynamics: &NeuralDynamics, recent_thoughts: &[String]) -> bool {
         let t = text.trim();
         if t.chars().count() < 24 || has_cjk(t) {
+            return false;
+        }
+        // Reject hybrid Latin+Cyrillic token bleed like "warно-то" or "ниcompetence"
+        let has_hybrid_word = t.split(|c: char| !c.is_alphabetic()).any(|w| {
+            let has_lat = w.chars().any(|c| c.is_ascii_alphabetic());
+            let has_cyr = w.chars().any(|c| matches!(c as u32, 0x0400..=0x04FF));
+            has_lat && has_cyr
+        });
+        if has_hybrid_word {
+            return false;
+        }
+        if false {
             return false;
         }
         // Empirical 10-minute finding: digit hallucinations have H > 1.65 or S > 1.75 while coherent thoughts stay ~0.85..1.35!
@@ -810,12 +847,13 @@ impl QwenBridge {
         felt_body: &str,
         recent_thoughts: &[String],
         recent_chat: &[(String, String)],
-    ) -> Result<Option<(String, NeuralDynamics, AmygdalaReadout)>, String> {
+    ) -> Result<Option<(String, NeuralDynamics, AmygdalaReadout, Vec<String>)>, String> {
         let sys = "Ты — внутренний поток сознания DualWeight. Говоришь сам с собой от первого лица строго в мужском роде \
                    (понял, подумал, ощущаю — никогда не пиши «(а)»). \
                    Никаких штампов вроде «в голове сошлись слова», никакой арифметики, никаких цифр, никаких тройных кавычек и обращений к собеседнику. \
                    Развивай живую связную нить: продолжай свою предыдущую мысль, спорь с собой, проверяй догадку или мягко переходи к тому, что реально цепляет прямо сейчас. \
-                   Держи мысль компактной и цельной — одно или два законченных живых предложения на чистом русском.";
+                   Держи мысль компактной и цельной — одно или два законченных живых предложения на чистом русском (без китайских и без английских вставок). \
+                   Если по ходу мысли тебе искренне захочется что-то потрогать на своём 3D-верстаке (например, выключить лазер или перестроить магнитную форму материи) — можешь добавить в самом конце короткий тег <lab>[...]</lab> (например <lab>[{\"op\":\"laser\",\"active\":false}]</lab> или <lab>[{\"op\":\"morph\",\"shape\":\"ring\",\"dipole\":1.6}]</lab>), но только если этого действительно хочется.";
 
         let mut ctx = String::new();
         ctx.push_str(felt_body);
@@ -844,10 +882,11 @@ impl QwenBridge {
 
         let prompt = format!("{ctx}\nПродолжи свою внутреннюю нить мысли дальше:");
         let temp = (0.68 - 0.16 * somatic_snapshot.symptoms.cognitive_fog).clamp(0.42, 0.78);
-        let (raw, dynamics) = self.call_chat_api_plain(sys, &[], &prompt, temp, 0.90, 145)?;
+        let (raw, dynamics) = self.call_chat_api_plain(sys, &[], &prompt, temp, 0.90, 210)?;
+        let (raw_no_lab, lab_cmds) = crate::phys_lab::extract_lab_commands(&raw);
 
         // Clean stray markdown backticks, quotes, or trailing partial fragments
-        let cleaned = raw
+        let cleaned = raw_no_lab
             .replace("```", "")
             .replace("**", "")
             .trim()
@@ -870,7 +909,7 @@ impl QwenBridge {
         }
 
         let readout = self.amygdala.read_experience(&cleaned, &dynamics);
-        Ok(Some((cleaned, dynamics, readout)))
+        Ok(Some((cleaned, dynamics, readout, lab_cmds)))
     }
     /// 3-Stage Prefrontal Scientist Engine (First-Principles Invention -> Ruthless Physics Falsification + Python 3.12 Calc -> Breakthrough Synthesis).
     /// Replaces shallow 1-pass textbook summaries with genuine scientific R&D reasoning:
@@ -884,8 +923,28 @@ impl QwenBridge {
         somatic_snapshot: &SomaticAffectCore,
         brain: &Arc<Mutex<BrainBridge>>,
         felt_body: Option<&str>,
+        on_stage_note: S,
+        on_delta: F,
+    ) -> Result<LivedTurnOutcome, String> {
+        let mut live_labs = Vec::new();
+        let mut out = self.generate_scientific_invention_stream_with_lab(
+            user_msg, history, somatic_snapshot, brain, felt_body, on_stage_note, on_delta, |blk| live_labs.push(blk.to_string()),
+        )?;
+        live_labs.extend(out.lab_commands);
+        out.lab_commands = live_labs;
+        Ok(out)
+    }
+
+    pub fn generate_scientific_invention_stream_with_lab<F: FnMut(&str), S: FnMut(&str), L: FnMut(&str)>(
+        &self,
+        user_msg: &str,
+        history: &[(String, String)],
+        somatic_snapshot: &SomaticAffectCore,
+        brain: &Arc<Mutex<BrainBridge>>,
+        felt_body: Option<&str>,
         mut on_stage_note: S,
         on_delta: F,
+        on_lab: L,
     ) -> Result<LivedTurnOutcome, String> {
         let trimmed = user_msg.trim();
         let recalled = Self::recall_lived_memory(brain, trimmed);
@@ -929,7 +988,7 @@ impl QwenBridge {
              - Разверни свою главную прорывную инженерную концепцию (точный физический принцип, архитектуру узлов, почему она обходит стену, и реальные порядки величин — если есть проверенные расчёты, встрой их естественно).\n\
              - Честно покажи, где было главное слабое место твоей же первой версии и КАК ты его закрыл в финальной конструкции.\n\
              - Дай конкретный путь к первому рабочему прототипу или эксперименту (без фантазий и без выдумывания дат/фамилий).\n\
-             Пиши исключительно на чистом русском кириллицей, без китайских иероглифов и без смешанных слов вроде «интерdigitated» или «problema» (переводи термины по-русски). Если полезна схема устройства — можешь нарисовать чистый минималистичный `svg ... ` чертёж (темный фон #111, светлые линии, viewBox='0 0 560 220'). Если ты проектируешь или проверяешь физическую конструкцию — обязательно СОБЕРИ её рабочий 3D-прототип в своём реальном физическом верстаке блоком <lab>[...]</lab> в самом конце ответа (пользователь увидит в 3D-окне как ты строишь и тестируешь установку)."
+             Пиши исключительно на чистом русском кириллицей, без китайских иероглифов и без смешанных слов вроде «интерdigitated» или «problema» (переводи термины по-русски). Если полезна схема устройства — можешь нарисовать чистый минималистичный `svg ... ` чертёж (темный фон #111, светлые линии, viewBox='0 0 560 220'). Если ты проектируешь или проверяешь физическую конструкцию — обязательно СОБЕРИ её рабочий 3D-прототип в своём реальном физическом верстаке блоком <lab>[...]</lab> СРАЗУ ПОСЛЕ </inner> (до основного текста — пользователь в реальном времени увидит сборку в 3D, пока ты рассказываешь!)."
         );
 
         let mut synth_user = format!(
@@ -940,14 +999,15 @@ impl QwenBridge {
         }
 
         let (temp, top_p, max_tokens) = Self::sampling_for_somatic(somatic_snapshot, false);
-        let (reply, inner_thought, dyn2, lab_commands) = self.call_chat_api_stream_lived(
+        let (reply, inner_thought, dyn2, lab_commands) = self.call_chat_api_stream_lived_with_lab(
             &synth_sys,
             recent_hist,
             &synth_user,
             temp.clamp(0.45, 0.72),
             top_p,
-            max_tokens.max(3072),
+            max_tokens.max(3584),
             on_delta,
+            on_lab,
         )?;
 
         let combined_dyn = if dyn2.n_tokens > 0 { dyn2 } else { dyn1 };

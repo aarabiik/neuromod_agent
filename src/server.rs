@@ -499,29 +499,46 @@ fn handle_connection(
                 let som_snap = mind.state.lock().unwrap().somatic.clone();
                 let qb = mind.qwen.as_ref().unwrap();
                 let felt = mind.felt_body_string();
-                let res = if eff_mode == "dream" {
-                    qb.generate_scientific_invention_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |note| {
-                        if let Ok(mut st) = mind.state.lock() {
-                            st.somatic.current_thought = note.to_string();
-                            st.somatic.current_thought_source = "диалог".to_string();
-                        }
-                    }, |delta| {
-                        let _ = write_sse_event(&mut stream, "delta", &json!({ "t": delta }));
-                    })
-                } else {
-                    qb.generate_lived_turn_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |delta| {
-                        let _ = write_sse_event(&mut stream, "delta", &json!({ "t": delta }));
-                    })
+                let mut live_lab_reports: Vec<String> = Vec::new();
+                let res = {
+                    let stream_cell = std::cell::RefCell::new(&mut stream);
+                    if eff_mode == "dream" {
+                        qb.generate_scientific_invention_stream_with_lab(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |note| {
+                            if let Ok(mut st) = mind.state.lock() {
+                                st.somatic.current_thought = note.to_string();
+                                st.somatic.current_thought_source = "диалог".to_string();
+                            }
+                        }, |delta| {
+                            let _ = write_sse_event(&mut stream_cell.borrow_mut(), "delta", &json!({ "t": delta }));
+                        }, |lab_blk| {
+                            let reps = mind.apply_lab_commands(&[lab_blk.to_string()]);
+                            if !reps.is_empty() {
+                                live_lab_reports.extend(reps.clone());
+                                let _ = write_sse_event(&mut stream_cell.borrow_mut(), "lab_updated", &json!({ "reports": reps }));
+                            }
+                        })
+                    } else {
+                        qb.generate_lived_turn_stream_with_lab(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |delta| {
+                            let _ = write_sse_event(&mut stream_cell.borrow_mut(), "delta", &json!({ "t": delta }));
+                        }, |lab_blk| {
+                            let reps = mind.apply_lab_commands(&[lab_blk.to_string()]);
+                            if !reps.is_empty() {
+                                live_lab_reports.extend(reps.clone());
+                                let _ = write_sse_event(&mut stream_cell.borrow_mut(), "lab_updated", &json!({ "reports": reps }));
+                            }
+                        })
+                    }
                 };
                 match res {
                     Ok(out) => {
-                        let lab_reports = mind.apply_lab_commands(&out.lab_commands);
+                        let tail_reports = mind.apply_lab_commands(&out.lab_commands);
+                        live_lab_reports.extend(tail_reports);
                         mind.commit_lived_turn(&raw_msg, &out, eff_mode == "dream");
                         let _ = write_sse_event(&mut stream, "done", &json!({
                             "reply": out.reply,
                             "used_memory": out.used_memory,
-                            "lab_updated": !lab_reports.is_empty(),
-                            "lab_reports": lab_reports,
+                            "lab_updated": !live_lab_reports.is_empty(),
+                            "lab_reports": live_lab_reports,
                             "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
                             "status": status_payload(&mind, model_params),
                         }));

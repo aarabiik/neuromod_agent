@@ -53,6 +53,12 @@ pub struct LabFields {
     pub laser_origin: [f32; 3],
     pub laser_target: [f32; 3],
     pub laser_power_w: f32,
+    #[serde(default)]
+    pub dipole_strength: f32,
+    #[serde(default)]
+    pub cohesion_strength: f32,
+    #[serde(default)]
+    pub morph_target: String, // ""|"none"|"ring"|"cube"|"sphere"|"helix"|"bridge"|"chain"
 }
 
 impl Default for LabFields {
@@ -72,6 +78,9 @@ impl Default for LabFields {
             laser_origin: [0.0, 2.3, 0.0],
             laser_target: [0.0, 0.25, 0.0],
             laser_power_w: 0.0,
+            dipole_strength: 0.0,
+            cohesion_strength: 0.0,
+            morph_target: String::new(),
         }
     }
 }
@@ -302,6 +311,57 @@ impl PhysLab {
                     forces[i][1] += fy;
                     forces[i][2] += fz;
                 }
+
+                // Programmable Ferrohydrodynamic Magnetic Gradient Landscape (-grad U_coil)
+                let mt = self.fields.morph_target.as_str();
+                if !mt.is_empty() && mt != "none" {
+                    let cy = surface_y + 0.65;
+                    let target = match mt {
+                        "ring" => {
+                            let r_xz = (p[0] * p[0] + p[2] * p[2]).sqrt().max(1e-3);
+                            let rad = 0.78f32;
+                            [p[0] / r_xz * rad, cy, p[2] / r_xz * rad]
+                        }
+                        "sphere" => {
+                            let dx = p[0];
+                            let dy = p[1] - cy;
+                            let dz = p[2];
+                            let rr = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-3);
+                            let rad = 0.56f32;
+                            [dx / rr * rad, cy + dy / rr * rad, dz / rr * rad]
+                        }
+                        "cube" => {
+                            let h = 0.48f32;
+                            let cx = p[0].clamp(-h, h);
+                            let cy_c = (p[1] - cy).clamp(-h, h);
+                            let cz = p[2].clamp(-h, h);
+                            // Pull onto nearest cube edge/shell for crisp geometric crystallization
+                            [cx, cy + cy_c, cz]
+                        }
+                        "helix" => {
+                            let idx = i as f32;
+                            let ang = idx * 0.52 + t * 0.35;
+                            let y_h = surface_y + 0.22 + ((idx % 24.0) / 24.0) * 1.15;
+                            [0.52 * ang.cos(), y_h, 0.52 * ang.sin()]
+                        }
+                        "bridge" => {
+                            let x_c = p[0].clamp(-0.95, 0.95);
+                            let arch_y = surface_y + 0.18 + 0.68 * (1.0 - (x_c / 0.95).powi(2)).max(0.0);
+                            [x_c, arch_y, p[2].clamp(-0.16, 0.16)]
+                        }
+                        "chain" => {
+                            // Align into 4 vertical magnetorheological columns along Y
+                            let gx = if p[0] >= 0.0 { 0.42 } else { -0.42 };
+                            let gz = if p[2] >= 0.0 { 0.42 } else { -0.42 };
+                            [gx, p[1].clamp(surface_y + 0.15, surface_y + 1.25), gz]
+                        }
+                        _ => p,
+                    };
+                    let k_grad = 34.0 * m;
+                    forces[i][0] += k_grad * (target[0] - p[0]);
+                    forces[i][1] += k_grad * (target[1] - p[1]);
+                    forces[i][2] += k_grad * (target[2] - p[2]);
+                }
             }
 
             for i in 0..n {
@@ -323,8 +383,28 @@ impl PhysLab {
                     if qq.abs() > 1e-5 {
                         f_mag += (0.8 * qq / (r2 + 0.04)).clamp(-12.0, 12.0);
                     }
+                    let (ux, uy, uz) = (dx / r, dy / r, dz / r);
+                    // Real 3D Magnetorheological Dipole-Dipole Chaining Force F ~ (1 - 3 cos^2 theta) / r^4 + Liquid Cohesion
+                    let b_norm = (self.fields.magnetic_b[0].powi(2) + self.fields.magnetic_b[1].powi(2) + self.fields.magnetic_b[2].powi(2)).sqrt();
+                    let dip = self.fields.dipole_strength;
+                    if dip > 1e-4 && !self.bodies[i].fixed && !self.bodies[j].fixed && r > min_r * 0.85 && r < 1.15 {
+                        let (bx, by, bz) = if b_norm > 1e-4 {
+                            (self.fields.magnetic_b[0] / b_norm, self.fields.magnetic_b[1] / b_norm, self.fields.magnetic_b[2] / b_norm)
+                        } else {
+                            (0.0, 1.0, 0.0)
+                        };
+                        let cos_th = ux * bx + uy * by + uz * bz;
+                        // Head-to-tail along B (3 cos^2 > 1) attracts strongly; side-by-side mildly repels -> real chains!
+                        let r4 = (r2 + 0.03).powi(2);
+                        let f_dd = (dip * 0.016 * (1.0 - 3.0 * cos_th * cos_th) / r4).clamp(-2.2, 1.4);
+                        f_mag += f_dd;
+                    }
+                    if self.fields.cohesion_strength > 1e-4 && !self.bodies[i].fixed && !self.bodies[j].fixed && r > min_r && r < 0.72 {
+                        // Short-range liquid-metal / ferrofluid cohesive surface tension (pulls neighbors together smoothly)
+                        let f_coh = -(self.fields.cohesion_strength * 0.14 / (r2 + 0.04)).min(3.5);
+                        f_mag += f_coh;
+                    }
                     if f_mag.abs() > 1e-6 {
-                        let (ux, uy, uz) = (dx / r, dy / r, dz / r);
                         if !self.bodies[i].fixed { forces[i][0] -= ux * f_mag; forces[i][1] -= uy * f_mag; forces[i][2] -= uz * f_mag; }
                         if !self.bodies[j].fixed { forces[j][0] += ux * f_mag; forces[j][1] += uy * f_mag; forces[j][2] += uz * f_mag; }
                     }
@@ -430,6 +510,9 @@ impl PhysLab {
                     self.fields.laser_active = false;
                     self.fields.magnetic_b = [0.0; 3];
                     self.fields.electric_e = [0.0; 3];
+                    self.fields.dipole_strength = 0.0;
+                    self.fields.cohesion_strength = 0.0;
+                    self.fields.morph_target.clear();
                     applied += 1;
                 }
                 "spawn" => {
@@ -493,7 +576,30 @@ impl PhysLab {
                     if c["magnetic_b"].is_array() { self.fields.magnetic_b = arr3(&c["magnetic_b"], [0.0; 3]); }
                     if c["electric_e"].is_array() { self.fields.electric_e = arr3(&c["electric_e"], [0.0; 3]); }
                     if let Some(g) = c["gravity"].as_f64() { self.fields.gravity = [0.0, -(g as f32), 0.0]; }
+                    if let Some(d) = c["dipole"].as_f64().or_else(|| c["dipole_strength"].as_f64()) {
+                        self.fields.dipole_strength = (d as f32).clamp(0.0, 8.0);
+                    }
+                    if let Some(co) = c["cohesion"].as_f64().or_else(|| c["cohesion_strength"].as_f64()) {
+                        self.fields.cohesion_strength = (co as f32).clamp(0.0, 6.0);
+                    }
+                    if let Some(mt) = c["morph_target"].as_str().or_else(|| c["morph"].as_str()) {
+                        self.fields.morph_target = mt.to_lowercase();
+                    }
                     self.arm.action_note = "Настроил физические поля на стенде".to_string();
+                    applied += 1;
+                }
+                "morph" => {
+                    let shape = c["shape"].as_str().unwrap_or("ring").to_lowercase();
+                    self.fields.morph_target = if shape == "none" || shape == "off" { String::new() } else { shape.clone() };
+                    if let Some(d) = c["dipole"].as_f64() { self.fields.dipole_strength = (d as f32).clamp(0.0, 8.0); }
+                    else if self.fields.dipole_strength < 0.1 { self.fields.dipole_strength = 1.6; }
+                    if let Some(co) = c["cohesion"].as_f64() { self.fields.cohesion_strength = (co as f32).clamp(0.0, 6.0); }
+                    else if self.fields.cohesion_strength < 0.1 { self.fields.cohesion_strength = 0.85; }
+                    self.arm.action_note = if self.fields.morph_target.is_empty() {
+                        "Отпустил градиент поля — материя снова течёт".to_string()
+                    } else {
+                        format!("Формирую самосборку материи по полю: {}", self.fields.morph_target)
+                    };
                     applied += 1;
                 }
                 "laser" => {
@@ -526,12 +632,14 @@ impl PhysLab {
     }
 
     pub fn sensor_perception_line(&self) -> String {
+        let morph = if self.fields.morph_target.is_empty() { "свободно".to_string() } else { format!("форма «{}»", self.fields.morph_target) };
         format!(
-            "На моём 3D-верстаке сейчас: «{}» (среда: {}, тел: {}, макс.T={:.0} K, стабильность={:.0}%, перегревов={}, SAW={}, лазер={}).",
+            "На моём 3D-верстаке сейчас: «{}» (среда: {}, тел: {}, макс.T={:.0} K, стабильность={:.0}%, перегревов={}, SAW={}, лазер={}, диполи={:.1}, материя: {}).",
             self.title, self.fields.env_name, self.metrics.total_bodies, self.metrics.max_temp_k,
             self.metrics.trap_stability * 100.0, self.metrics.overheated_count,
             if self.fields.saw_active { "вкл" } else { "выкл" },
-            if self.fields.laser_active { "вкл" } else { "выкл" }
+            if self.fields.laser_active { "вкл" } else { "выкл" },
+            self.fields.dipole_strength, morph
         )
     }
 

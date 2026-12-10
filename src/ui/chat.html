@@ -286,6 +286,9 @@ function renderLatexToHtml(expr) {
   // \text{...}, \mathrm{...}, \mathbf{...}
   s = s.replace(/\\(?:text|mathrm|operatorname)\{([^}]*)\}/g, '<span style="font-style:normal">$1</span>');
   s = s.replace(/\\(?:mathbf|boldsymbol)\{([^}]*)\}/g, '<strong>$1</strong>');
+  s = s.replace(/\\vec\{([^}]*)\}/g, '$1&#8407;');
+  s = s.replace(/\\hat\{([^}]*)\}/g, '$1&#770;');
+  s = s.replace(/\\(?:bar|overline)\{([^}]*)\}/g, '<span style="text-decoration:overline">$1</span>');
   // Decimal comma in braces {,}
   s = s.replace(/\{,\}/g, ',');
   // \frac{a}{b}
@@ -667,7 +670,13 @@ async function sendMessage() {
         }
         if (!dataStr) continue;
         const payload = JSON.parse(dataStr);
-        if (curEvent === 'delta' && payload.t) {
+        if (curEvent === 'lab_updated' && window.labViewport) {
+          if (!window.labViewport.open) window.labViewport.setOpen(true);
+          else {
+            $('toggleLabBtn').classList.add('pulse');
+            setTimeout(() => $('toggleLabBtn').classList.remove('pulse'), 1800);
+          }
+        } else if (curEvent === 'delta' && payload.t) {
           streamed += payload.t;
           bodyEl.innerHTML = '';
           bodyEl.appendChild(renderMarkdown(streamed, false));
@@ -1159,6 +1168,26 @@ const labViewport = (() => {
         addL(base, [base[0]+bdir[0]*0.7, base[1]+bdir[1]*0.7, base[2]+bdir[2]*0.7], [0.68, 0.45, 1.0, 0.48]);
       }
     }
+    // Prune stale IDs after clear
+    if (smoothPos.size > bodyMap.size + 4) {
+      for (const id of smoothPos.keys()) { if (!bodyMap.has(id)) smoothPos.delete(id); }
+    }
+    // Glowing magnetorheological dipole chaining bonds between close dynamic droplets
+    if ((fld.dipole_strength || 0) > 0.05 || (fld.morph_target && fld.morph_target !== 'none')) {
+      const dynItems = [];
+      for (const it of bodyMap.values()) { if (!it.b.fixed) dynItems.push(it); }
+      for (let i = 0; i < dynItems.length; i++) {
+        const pi = dynItems[i].p;
+        for (let j = i + 1; j < dynItems.length; j++) {
+          const pj = dynItems[j].p;
+          const d = Math.hypot(pi[0]-pj[0], pi[1]-pj[1], pi[2]-pj[2]);
+          if (d < 0.42) {
+            const a = 0.25 + 0.65 * (1 - d / 0.42);
+            addL(pi, pj, [0.48, 0.78, 1.0, a]);
+          }
+        }
+      }
+    }
     for (const sp of (f.springs || [])) {
       const a = bodyMap.get(sp.a), b = bodyMap.get(sp.b);
       if (a && b) addL(a.p, b.p, [0.95, 0.82, 0.38, 0.95]);
@@ -1243,6 +1272,8 @@ const labViewport = (() => {
     if (fld.saw_active) tags.push('SAW');
     if (fld.laser_active) tags.push(`Лазер ${Math.round(fld.laser_power_w || 0)} Вт`);
     if (fld.magnetic_b && Math.hypot(...fld.magnetic_b) > 0.05) tags.push('B-поле');
+    if (fld.morph_target && fld.morph_target !== 'none') tags.push(`Материя: ${fld.morph_target}`);
+    else if ((fld.dipole_strength || 0) > 0.05) tags.push('Диполи');
     if (fld.env_name) tags.push(fld.env_name);
     const overHtml = (m.overheated_count || 0) > 0 ? ` | <span class="warn">ПЕРЕГРЕВ: ${m.overheated_count}</span>` : '';
     vpStats.innerHTML = `Тел: ${m.total_bodies ?? 0} | T: ${Math.round(m.max_temp_k || 300)} K | Стабильность: ${Math.round((m.trap_stability ?? 1) * 100)}%${overHtml}${tags.length ? ' · ' + escapeHtml(tags.join(' · ')) : ''}`;
