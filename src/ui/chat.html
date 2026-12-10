@@ -18,10 +18,9 @@
     --code-bg: #0d0d0d;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; font-size: 15px; line-height: 1.6; overflow: hidden; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; font-size: 15px; line-height: 1.65; overflow: hidden; }
   .app { display: flex; height: 100vh; width: 100vw; }
 
-  /* Minimal sidebar: New Chat + Live Somatic Params + Shutdown */
   .sidebar { width: 256px; background: var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 12px; gap: 12px; transition: width 0.16s ease, padding 0.16s ease; flex-shrink: 0; }
   .sidebar.collapsed { width: 0; padding: 0; overflow: hidden; border-right: none; }
   .brand { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
@@ -47,7 +46,6 @@
   .thought-src { font-style: normal; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 3px; }
   .spacer { flex: 1; }
 
-  /* Main chat */
   .main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
   .topbar { height: 50px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; flex-shrink: 0; }
   .topbar-left { display: flex; align-items: center; gap: 10px; }
@@ -56,7 +54,7 @@
   .model-title { font-size: 14.5px; font-weight: 600; color: var(--text); }
 
   .chat-scroll { flex: 1; overflow-y: auto; padding: 20px 16px 120px; scroll-behavior: smooth; }
-  .chat-inner { max-width: 740px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+  .chat-inner { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
   .empty-state { margin: 24vh auto 0; text-align: center; }
   .empty-state h1 { font-size: 27px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); }
 
@@ -65,18 +63,48 @@
   .msg.user { align-items: flex-end; }
   .msg.user .bubble { background: var(--surface); padding: 10px 16px; border-radius: 20px; max-width: 80%; white-space: pre-wrap; word-break: break-word; }
   .msg.ai { align-items: flex-start; }
+
+  /* Rich ChatGPT-style Markdown, Math, Tables, SVG & Interactive HTML tools */
   .ai-text { width: 100%; word-break: break-word; color: var(--text); }
-  .ai-text p { margin-bottom: 10px; white-space: pre-wrap; }
+  .ai-text p { margin: 8px 0; }
+  .ai-text p:first-child { margin-top: 0; }
   .ai-text p:last-child { margin-bottom: 0; }
-  .ai-text code.inline { background: rgba(255,255,255,0.09); padding: 1px 5px; border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13.5px; }
-  .code-block { margin: 10px 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--code-bg); }
-  .code-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; background: #181818; font-size: 12px; color: var(--muted); }
-  .copy-btn { background: transparent; border: none; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 6px; border-radius: 5px; }
-  .copy-btn:hover { color: var(--text); background: rgba(255,255,255,0.08); }
+  .ai-text h1, .ai-text h2, .ai-text h3, .ai-text h4 { color: #fff; font-weight: 600; line-height: 1.35; margin: 18px 0 8px; }
+  .ai-text h1 { font-size: 21px; }
+  .ai-text h2 { font-size: 18px; border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+  .ai-text h3 { font-size: 16px; }
+  .ai-text h4 { font-size: 15px; color: #d8d8d8; }
+  .ai-text ul, .ai-text ol { margin: 8px 0 10px 22px; display: flex; flex-direction: column; gap: 4px; }
+  .ai-text li { padding-left: 2px; }
+  .ai-text blockquote { border-left: 3px solid var(--accent); padding: 4px 12px; margin: 10px 0; color: #cfcfcf; background: rgba(255,255,255,0.025); border-radius: 0 8px 8px 0; }
+  .ai-text hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
+  .ai-text code.inline { background: rgba(255,255,255,0.09); padding: 1px 6px; border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13.5px; }
+
+  .table-wrap { margin: 12px 0; overflow-x: auto; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,0.02); }
+  .ai-text table { width: 100%; border-collapse: collapse; font-size: 13.5px; text-align: left; }
+  .ai-text th { background: rgba(255,255,255,0.06); color: #fff; font-weight: 600; padding: 9px 12px; border-bottom: 1px solid rgba(255,255,255,0.12); }
+  .ai-text td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .ai-text tr:last-child td { border-bottom: none; }
+
+  .math-inline { font-family: "Cambria Math", "STIX Two Math", Georgia, serif; color: #f3f4f6; padding: 0 2px; font-size: 15.5px; }
+  .math-block { display: block; margin: 12px 0; padding: 12px 16px; background: rgba(255,255,255,0.035); border: 1px solid var(--border); border-radius: 10px; text-align: center; font-family: "Cambria Math", "STIX Two Math", Georgia, serif; font-size: 16.5px; overflow-x: auto; }
+  .mfrac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 3px; font-size: 0.88em; line-height: 1.15; }
+  .mfrac .mnum { border-bottom: 1px solid #d4d4d4; padding: 0 3px 1px; }
+  .mfrac .mden { padding: 1px 3px 0; }
+
+  .code-block { margin: 12px 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--code-bg); }
+  .code-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; background: #181818; font-size: 12px; color: var(--muted); gap: 8px; }
+  .code-actions { display: flex; align-items: center; gap: 6px; }
+  .copy-btn, .run-btn { background: transparent; border: none; color: var(--muted); cursor: pointer; font-size: 12px; padding: 3px 8px; border-radius: 6px; transition: background 0.14s, color 0.14s; }
+  .copy-btn:hover, .run-btn:hover { color: var(--text); background: rgba(255,255,255,0.1); }
+  .run-btn { color: #34d399; }
   .code-block pre { padding: 12px 14px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13.5px; line-height: 1.5; color: #e5e7eb; }
+  .svg-stage { padding: 14px; background: #111; display: flex; justify-content: center; overflow-x: auto; border-top: 1px solid var(--border); }
+  .svg-stage svg { max-width: 100%; height: auto; }
+  .html-preview { width: 100%; height: 420px; border: none; border-top: 1px solid var(--border); background: #111; display: block; }
 
   .composer-wrap { position: absolute; bottom: 0; left: 0; right: 0; background: linear-gradient(180deg, rgba(33,33,33,0) 0%, var(--bg) 32%); padding: 16px 16px 22px; }
-  .composer-inner { max-width: 740px; margin: 0 auto; }
+  .composer-inner { max-width: 760px; margin: 0 auto; }
   .input-box { background: var(--surface); border: 1px solid rgba(255,255,255,0.11); border-radius: 26px; padding: 11px 12px 11px 20px; display: flex; align-items: flex-end; gap: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.22); }
   .input-box:focus-within { border-color: rgba(255,255,255,0.24); }
   textarea { flex: 1; background: transparent; border: none; outline: none; color: var(--text); font: inherit; resize: none; max-height: 180px; min-height: 24px; line-height: 1.45; }
@@ -163,7 +191,6 @@
     </div>
   </main>
 </div>
-
 <script>
 const $ = (id) => document.getElementById(id);
 const chatInner = $('chatInner');
@@ -181,6 +208,217 @@ function escapeHtml(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/* Offline LaTeX-to-HTML math renderer (zero CDN, handles \text, \frac, \sqrt, sub/sup, Greek, operators) */
+function renderLatexToHtml(expr) {
+  let s = escapeHtml(expr.trim());
+  const syms = [
+    [/\\approx\b/g, '≈'], [/\\sim\b/g, '~'], [/\\simeq\b/g, '≃'], [/\\neq\b/g, '≠'],
+    [/\\leq\b|\\le\b/g, '≤'], [/\\geq\b|\\ge\b/g, '≥'], [/\\pm\b/g, '±'],
+    [/\\cdot\b/g, '·'], [/\\times\b/g, '×'], [/\\infty\b/g, '∞'], [/\\partial\b/g, '∂'],
+    [/\\nabla\b/g, '∇'], [/\\rightarrow\b|\\to\b/g, '→'], [/\\leftarrow\b/g, '←'],
+    [/\\leftrightarrow\b/g, '↔'], [/\\Rightarrow\b/g, '⇒'], [/\\propto\b/g, '∝'],
+    [/\\hbar\b/g, 'ℏ'], [/\\degree\b/g, '°'], [/\\sum\b/g, '∑'], [/\\int\b/g, '∫'],
+    [/\\alpha\b/g, 'α'], [/\\beta\b/g, 'β'], [/\\gamma\b/g, 'γ'], [/\\delta\b/g, 'δ'],
+    [/\\epsilon\b|\\varepsilon\b/g, 'ε'], [/\\zeta\b/g, 'ζ'], [/\\eta\b/g, 'η'],
+    [/\\theta\b/g, 'θ'], [/\\lambda\b/g, 'λ'], [/\\mu\b/g, 'μ'], [/\\nu\b/g, 'ν'],
+    [/\\xi\b/g, 'ξ'], [/\\pi\b/g, 'π'], [/\\rho\b/g, 'ρ'], [/\\sigma\b/g, 'σ'],
+    [/\\tau\b/g, 'τ'], [/\\phi\b|\\varphi\b/g, 'φ'], [/\\chi\b/g, 'χ'], [/\\psi\b/g, 'ψ'],
+    [/\\omega\b/g, 'ω'], [/\\Gamma\b/g, 'Γ'], [/\\Delta\b/g, 'Δ'], [/\\Theta\b/g, 'Θ'],
+    [/\\Lambda\b/g, 'Λ'], [/\\Pi\b/g, 'Π'], [/\\Sigma\b/g, 'Σ'], [/\\Phi\b/g, 'Φ'],
+    [/\\Psi\b/g, 'Ψ'], [/\\Omega\b/g, 'Ω'],
+    [/\\left\b|\\right\b/g, ''], [/\\,|\\;|\\:|\\!/g, ' '], [/\\ /g, ' ']
+  ];
+  for (const [re, rep] of syms) s = s.replace(re, rep);
+  // \text{...}, \mathrm{...}, \mathbf{...}
+  s = s.replace(/\\(?:text|mathrm|operatorname)\{([^}]*)\}/g, '<span style="font-style:normal">$1</span>');
+  s = s.replace(/\\(?:mathbf|boldsymbol)\{([^}]*)\}/g, '<strong>$1</strong>');
+  // Decimal comma in braces {,}
+  s = s.replace(/\{,\}/g, ',');
+  // \frac{a}{b}
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '<span class="mfrac"><span class="mnum">$1</span><span class="mden">$2</span></span>');
+  }
+  // \sqrt{...}
+  s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+  // Superscripts & subscripts: ^{...}, _{...}, ^x, _x
+  s = s.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>');
+  s = s.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>');
+  s = s.replace(/\^([A-Za-z0-9+\-])/g, '<sup>$1</sup>');
+  s = s.replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
+  return s;
+}
+
+/* Format inline Markdown: escaped \$, inline `code`, $math$, **bold**, *italic* */
+function renderInline(raw) {
+  const placeholders = [];
+  const hold = (html) => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `\u0001H${idx}\u0002`;
+  };
+  let s = raw.replace(/\\\$/g, () => hold('$'));
+  // Inline code first so math/bold inside backticks stay raw
+  s = s.replace(/`([^`]+)`/g, (_, c) => hold(`<code class="inline">${escapeHtml(c)}</code>`));
+  // Block math $$...$$ inside paragraph
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, m) => hold(`<span class="math-block">${renderLatexToHtml(m)}</span>`));
+  // Inline math $...$ (skip prices like $50–200 where followed by digits without math symbols)
+  s = s.replace(/\$([^\n$]+?)\$/g, (full, m) => {
+    const t = m.trim();
+    if (!t || /^\d[\d\s.,–\-]*$/.test(t)) return full;
+    return hold(`<span class="math-inline">${renderLatexToHtml(t)}</span>`);
+  });
+  s = escapeHtml(s);
+  s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[\s(\[«])\*([^*\n]+?)\*(?=[\s).,;:!?\]»]|$)/g, '$1<em>$2</em>');
+  s = s.replace(/\u0001H(\d+)\u0002/g, (_, i) => placeholders[Number(i)]);
+  return s;
+}
+
+function sanitizeSvg(rawSvg) {
+  // Strip any <script>, event handlers (on*=), or javascript: URIs before rendering inline SVG diagrams
+  return rawSvg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '');
+}
+
+function renderProseBlock(text) {
+  const frag = document.createDocumentFragment();
+  const lines = text.split('\n');
+  let i = 0;
+  let paraBuf = [];
+
+  const flushPara = () => {
+    if (paraBuf.length === 0) return;
+    const joined = paraBuf.join('\n').trim();
+    paraBuf = [];
+    if (!joined) return;
+    const p = document.createElement('p');
+    p.innerHTML = renderInline(joined).replace(/\n/g, '<br>');
+    frag.appendChild(p);
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) { flushPara(); i++; continue; }
+
+    // Standalone display math block $$ ... $$
+    if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) {
+      flushPara();
+      const d = document.createElement('div');
+      d.className = 'math-block';
+      d.innerHTML = renderLatexToHtml(trimmed.slice(2, -2));
+      frag.appendChild(d);
+      i++; continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushPara();
+      frag.appendChild(document.createElement('hr'));
+      i++; continue;
+    }
+
+    // Headings # .. ####
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      flushPara();
+      const h = document.createElement('h' + hMatch[1].length);
+      h.innerHTML = renderInline(hMatch[2]);
+      frag.appendChild(h);
+      i++; continue;
+    }
+
+    // Markdown Table (header row + |---|---| separator)
+    if (trimmed.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:\-]+\|[\s:\-|]+\s*$/.test(lines[i + 1])) {
+      flushPara();
+      const parseRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      const headers = parseRow(lines[i]);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().includes('|')) {
+        rows.push(parseRow(lines[i]));
+        i++;
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'table-wrap';
+      const tbl = document.createElement('table');
+      const thead = document.createElement('thead');
+      const trH = document.createElement('tr');
+      for (const hc of headers) {
+        const th = document.createElement('th');
+        th.innerHTML = renderInline(hc);
+        trH.appendChild(th);
+      }
+      thead.appendChild(trH);
+      tbl.appendChild(thead);
+      const tbody = document.createElement('tbody');
+      for (const r of rows) {
+        const tr = document.createElement('tr');
+        for (let c = 0; c < headers.length; c++) {
+          const td = document.createElement('td');
+          td.innerHTML = renderInline(r[c] || '');
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      frag.appendChild(wrap);
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith('> ')) {
+      flushPara();
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('> ')) {
+        qLines.push(lines[i].trim().slice(2));
+        i++;
+      }
+      const bq = document.createElement('blockquote');
+      bq.innerHTML = renderInline(qLines.join('\n')).replace(/\n/g, '<br>');
+      frag.appendChild(bq);
+      continue;
+    }
+
+    // Unordered list (- or *)
+    if (/^[-*•]\s+/.test(trimmed)) {
+      flushPara();
+      const ul = document.createElement('ul');
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        const li = document.createElement('li');
+        li.innerHTML = renderInline(lines[i].trim().replace(/^[-*•]\s+/, ''));
+        ul.appendChild(li);
+        i++;
+      }
+      frag.appendChild(ul);
+      continue;
+    }
+
+    // Ordered list (1. 2. ...)
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      flushPara();
+      const ol = document.createElement('ol');
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+        const li = document.createElement('li');
+        li.innerHTML = renderInline(lines[i].trim().replace(/^\d+[.)]\s+/, ''));
+        ol.appendChild(li);
+        i++;
+      }
+      frag.appendChild(ol);
+      continue;
+    }
+
+    paraBuf.push(line);
+    i++;
+  }
+  flushPara();
+  return frag;
+}
+
 function renderMarkdown(text, pyVerified) {
   const parts = text.split(/(```[\s\S]*?```)/g);
   const frag = document.createDocumentFragment();
@@ -189,12 +427,42 @@ function renderMarkdown(text, pyVerified) {
     if (part.startsWith('```') && part.endsWith('```')) {
       const inner = part.slice(3, -3);
       const nl = inner.indexOf('\n');
-      const lang = nl >= 0 ? inner.slice(0, nl).trim() || 'code' : 'code';
+      const lang = (nl >= 0 ? inner.slice(0, nl).trim() : '').toLowerCase() || 'code';
       const code = nl >= 0 ? inner.slice(nl + 1) : inner;
       const label = (lang === 'python' && pyVerified === true) ? 'python ✓' : lang;
       const box = document.createElement('div');
       box.className = 'code-block';
-      box.innerHTML = `<div class="code-head"><span>${escapeHtml(label)}</span><button class="copy-btn">Копировать</button></div><pre><code>${escapeHtml(code)}</code></pre>`;
+
+      if (lang === 'svg' && code.includes('<svg')) {
+        box.innerHTML = `<div class="code-head"><span>схема (svg)</span><div class="code-actions"><button class="run-btn toggle-svg">Код</button><button class="copy-btn">Копировать</button></div></div><div class="svg-stage">${sanitizeSvg(code)}</div><pre style="display:none"><code>${escapeHtml(code)}</code></pre>`;
+        const stage = box.querySelector('.svg-stage');
+        const pre = box.querySelector('pre');
+        box.querySelector('.toggle-svg').addEventListener('click', (e) => {
+          const showingCode = pre.style.display !== 'none';
+          pre.style.display = showingCode ? 'none' : 'block';
+          stage.style.display = showingCode ? 'flex' : 'none';
+          e.target.textContent = showingCode ? 'Код' : 'Чертёж';
+        });
+      } else if (lang === 'html') {
+        box.innerHTML = `<div class="code-head"><span>html</span><div class="code-actions"><button class="run-btn run-html">▶ Запустить</button><button class="copy-btn">Копировать</button></div></div><pre><code>${escapeHtml(code)}</code></pre>`;
+        let iframe = null;
+        box.querySelector('.run-html').addEventListener('click', (e) => {
+          if (iframe) {
+            iframe.remove(); iframe = null;
+            e.target.textContent = '▶ Запустить';
+          } else {
+            iframe = document.createElement('iframe');
+            iframe.className = 'html-preview';
+            iframe.setAttribute('sandbox', 'allow-scripts');
+            iframe.srcdoc = code;
+            box.appendChild(iframe);
+            e.target.textContent = '■ Скрыть';
+          }
+        });
+      } else {
+        box.innerHTML = `<div class="code-head"><span>${escapeHtml(label)}</span><div class="code-actions"><button class="copy-btn">Копировать</button></div></div><pre><code>${escapeHtml(code)}</code></pre>`;
+      }
+
       box.querySelector('.copy-btn').addEventListener('click', (e) => {
         navigator.clipboard?.writeText(code);
         e.target.textContent = 'Скопировано';
@@ -204,13 +472,7 @@ function renderMarkdown(text, pyVerified) {
     } else {
       const trimmed = part.trim();
       if (!trimmed) continue;
-      for (const para of trimmed.split(/\n{2,}/)) {
-        const p = document.createElement('p');
-        p.innerHTML = escapeHtml(para)
-          .replace(/`([^`]+)`/g, '<code class="inline">$1</code>')
-          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-        frag.appendChild(p);
-      }
+      frag.appendChild(renderProseBlock(trimmed));
     }
   }
   return frag;
@@ -252,7 +514,6 @@ function updateStatusUI(st) {
   $('stHr').textContent = `${hr} уд/м`;
   $('stHeart').style.setProperty('--beat-dur', `${(60 / Math.max(50, hr)).toFixed(2)}s`);
 
-  // Subtle breathing glow on alive status dot synced with real breath_phase!
   if (typeof s.breath_phase === 'number' && serverAlive) {
     const breath = 0.5 + 0.5 * Math.sin(s.breath_phase);
     $('statusDot').style.opacity = (0.65 + 0.35 * breath).toFixed(2);
