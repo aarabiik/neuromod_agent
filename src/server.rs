@@ -154,35 +154,32 @@ fn workspace_json(ws: &AgentWorkspace) -> Value {
 }
 
 fn classify_chat_mode(raw_msg: &str, req_mode: &str) -> (&'static str, String) {
-    let lc_msg = raw_msg.to_lowercase().replace('ё', "е");
+    let lc = raw_msg.to_lowercase().replace('ё', "е");
     let looks_like_io_spec = raw_msg.contains("->") && raw_msg.contains(',');
-    let looks_like_py_task = lc_msg.contains("напиши на python")
-        || lc_msg.contains("напиши на питоне")
-        || lc_msg.contains("код на python")
-        || lc_msg.contains("функцию на python")
-        || lc_msg.contains("на python функцию")
-        || lc_msg.contains("на python расч");
+    let looks_like_coding = [
+        "файл", "папк", "проект", "скрипт", "сайт", "игр", "html", "css", "js", "python", "питон",
+        "rust", "c++", "код", "программ", "терминал", "запусти", "проверь", "почини", "исправь",
+        "рефактор", "приложен", ".py", ".rs", ".html", ".js", ".ts", ".json", "cargo", "npm", "git",
+    ].iter().any(|k| lc.contains(k));
 
     if let Some(rest) = raw_msg.strip_prefix("/py ") {
         ("py", rest.trim().to_string())
-    } else if raw_msg.starts_with("/invent-py") || raw_msg.starts_with("/invent_py") || (req_mode != "agent" && looks_like_io_spec) {
+    } else if raw_msg.starts_with("/invent-py") || raw_msg.starts_with("/invent_py") || (req_mode != "agent" && req_mode != "auto" && looks_like_io_spec) {
         ("invent", raw_msg.to_string())
     } else if raw_msg.starts_with("/dream ") {
         ("dream", raw_msg.trim_start_matches("/dream ").trim().to_string())
-    } else if req_mode == "agent" {
-        ("agent", raw_msg.to_string())
-    } else if req_mode == "chat" && (ImaginationEngine::is_creative_request(raw_msg) || crate::qwen_bridge::is_invention_request(raw_msg)) {
-        ("dream", raw_msg.to_string())
-    } else if req_mode == "chat" && looks_like_py_task {
-        ("py", raw_msg.to_string())
     } else if req_mode == "py" {
         ("py", raw_msg.to_string())
     } else if req_mode == "invent" {
         ("invent", raw_msg.to_string())
     } else if req_mode == "dream" {
         ("dream", raw_msg.to_string())
+    } else if !looks_like_coding && (ImaginationEngine::is_creative_request(raw_msg) || crate::qwen_bridge::is_invention_request(raw_msg)) {
+        ("dream", raw_msg.to_string())
     } else {
-        ("chat", raw_msg.to_string())
+        // Unified live DualWeight brain: answers casual chat ("привет") in 1 instant pass without <tool>,
+        // and autonomously invokes <tool> / <lab> whenever files, code, terminal, or 3D lab are needed!
+        ("agent", raw_msg.to_string())
     }
 }
 

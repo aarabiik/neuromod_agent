@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 
 let serverAlive = true;
 let busy = false;
-let currentMode = 'agent';
+let currentMode = 'auto';
 let workspaceRoot = '';
 let openTabs = []; // { path, content, savedContent, dirty }
 let activeTabPath = null;
@@ -485,7 +485,7 @@ function addAiTurnShell() {
   const es = $('emptyState'); if (es) es.style.display = 'none';
   const el = document.createElement('div');
   el.className = 'msg ai';
-  el.innerHTML = `<div class="tool-cards"></div><div class="ai-body"><div class="thinking-dots"><span></span><span></span><span></span></div></div>`;
+  el.innerHTML = `<div class="tool-cards"></div><div class="ai-body"><div style="display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px;"><div class="thinking-dots"><span></span><span></span><span></span></div><span>Думаю…</span></div></div>`;
   $('chatInner').appendChild(el);
   $('chatScroll').scrollTop = $('chatScroll').scrollHeight;
   return { root: el, toolsBox: el.querySelector('.tool-cards'), body: el.querySelector('.ai-body') };

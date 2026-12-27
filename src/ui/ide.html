@@ -174,10 +174,9 @@
     <!-- Right Column: Antigravity Agent Chat -->
     <section class="chat-pane" id="chatPane">
       <div class="chat-head">
-        <div class="mode-pills" id="modePills">
-          <button class="mode-pill active" data-mode="agent" title="Полный автономный режим: файлы, код, терминал, самопроверка">⚡ Агент IDE</button>
-          <button class="mode-pill" data-mode="chat" title="Обычный живой диалог DualWeight">💬 Чат</button>
-          <button class="mode-pill" data-mode="dream" title="Научный режим: физика, самокритика и расчёты">🔬 Учёный</button>
+        <div style="font-weight:600;font-size:12.5px;color:var(--text);display:flex;align-items:center;gap:6px;">
+          <span>DualWeight</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:400;">· сам выбирает инструменты</span>
         </div>
         <div style="display:flex;gap:5px;">
           <button class="mini-btn" id="newChatBtn" title="Начать новый диалог">+ Новый чат</button>
@@ -189,7 +188,7 @@
         <div class="chat-inner" id="chatInner">
           <div class="empty-state" id="emptyState">
             <h2>Готов кодить и собирать проекты</h2>
-            <p>В режиме <b>⚡ Агент IDE</b> DualWeight сам читает и правит файлы, запускает команды, видит ошибки компиляции и чинит их в цикле.</p>
+            <p>Пиши что угодно в один чат — DualWeight сам решит, просто поговорить, собрать проект в файлах, запустить терминал, провести 3D-опыт или сделать расчёт.</p>
             <div class="quick-chips">
               <button class="q-chip" data-prompt="Осмотри рабочую папку и скажи, какие файлы сейчас внутри.">📂 Осмотреть проект</button>
               <button class="q-chip" data-prompt="Создай красивую игру Арканоид в index.html с неоновой графикой и счётом, проверь файл и скажи что готово.">🎮 Сделать игру HTML</button>
@@ -205,7 +204,7 @@
           <button class="send-btn" id="sendBtn" title="Отправить (Enter)">↑</button>
         </div>
         <div class="composer-hint">
-          <span id="modeHint">⚡ Агент IDE: файлы + терминал + автопочинка до 10 шагов</span>
+          <span id="modeHint">Один чат: общение, код, файлы, терминал и 3D-лаборатория автоматически</span>
           <span>Shift+Enter — перенос</span>
         </div>
       </div>

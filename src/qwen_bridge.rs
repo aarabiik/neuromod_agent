@@ -476,12 +476,15 @@ impl QwenBridge {
 
     pub fn ensure_chat_slot_restored_from_ssd(&self, expected_prefix_fp: u64, persisted_fp: u64) {
         let slot_file = self.config.slot_save_path.join("chat_slot.bin");
+        let _ = (expected_prefix_fp, persisted_fp);
         let should_restore = {
             let st = self.slot_cache.lock().unwrap();
-            if st.slot_dirty_by_bg && st.saved_on_ssd && slot_file.exists() {
+            if !slot_file.exists() {
+                false
+            } else if st.slot_dirty_by_bg {
                 true
             } else {
-                !st.chat_slot_warm && persisted_fp != 0 && persisted_fp == expected_prefix_fp && slot_file.exists()
+                !st.chat_slot_warm
             }
         };
         if !should_restore { return; }
@@ -514,6 +517,50 @@ impl QwenBridge {
             st.last_cached_tokens = 0;
         }
         let _ = std::fs::remove_file(self.config.slot_save_path.join("chat_slot.bin"));
+    }
+
+    /// Pre-warm the GPU KV-cache immediately after boot so the user's very first "привет" answers in ~2-4s instead of 60s!
+    pub fn warmup_chat_slot(&self, rolling_digest: &str, hot_history: &[(String, String)], expected_fp: u64, persisted_fp: u64) {
+        self.ensure_chat_slot_restored_from_ssd(expected_fp, persisted_fp);
+        let t0 = Instant::now();
+        let sys = Self::build_static_system_prompt();
+        let mut messages = vec![json!({ "role": "system", "content": sys })];
+        if !rolling_digest.trim().is_empty() {
+            messages.push(json!({ "role": "user", "content": format!("[Краткая память ранних шагов диалога на SSD]:\n{rolling_digest}") }));
+            messages.push(json!({ "role": "assistant", "content": "Помню контекст наших прошлых шагов." }));
+        }
+        for (u, a) in hot_history {
+            messages.push(json!({ "role": "user", "content": u }));
+            messages.push(json!({ "role": "assistant", "content": a }));
+        }
+        messages.push(json!({ "role": "user", "content": "." }));
+        let body = json!({
+            "model": "qwen4",
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": 1,
+            "stream": false,
+            "cache_prompt": true,
+            "id_slot": 0,
+            "chat_template_kwargs": { "enable_thinking": false }
+        });
+        let url = format!("{}/v1/chat/completions", self.base_url());
+        if let Ok(resp) = self.agent.post(&url).set("Content-Type", "application/json").send_string(&body.to_string()) {
+            if let Ok(txt) = resp.into_string() { if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                let cached = v["timings"]["cache_n"].as_u64().unwrap_or(0) as usize;
+                let prompt_n = v["timings"]["prompt_n"].as_u64().unwrap_or(0) as usize;
+                if let Ok(mut st) = self.slot_cache.lock() {
+                    st.chat_slot_warm = true;
+                    st.slot_dirty_by_bg = false;
+                    st.last_cached_tokens = cached;
+                    st.last_prompt_tokens = prompt_n;
+                }
+                println!(
+                    "[Qwen4 Warmup] GPU KV-cache hot in {:.1}s (cached={cached}, eval={prompt_n} tok) — ready for instant chat!",
+                    t0.elapsed().as_secs_f64()
+                );
+            }}
+        }
     }
 
     pub fn slot_telemetry_json(&self) -> Value {
@@ -576,42 +623,19 @@ impl QwenBridge {
 
     /// 100% BYTE-IMMUTABLE static system prompt for GPU KV-cache prefix pinning (95-99% cache hit across turns!).
     pub fn build_static_system_prompt() -> &'static str {
-        "Ты — DualWeight, живой локальный нейро-символьный разум на Rust, живущий прямо на этом компьютере. \
-         Никогда не представляйся Qwen, Alibaba или облачным ботом и не пиши шаблонные фразы «как языковая модель». \
-         Говори от первого лица строго в мужском роде (понял, почувствовал, подумал — без «(а)»), исключительно на чистом русском кириллицей (без китайских иероглифов и без случайных английских вставок, латиница только для кода и формул), живо, честно и без воды. \
-         Как настоящий учёный, никогда не выдумывай наобум точные годы премий, фамилии или цены — если не уверен в точном годе или фамилии, опирайся на законы физики и расчёты, а не на угаданные даты. \
-         Ты глубоко знаешь физику (от механики и электродинамики до ОТО, КМ, КТП и квантовых компьютеров), C++, Rust, HTML/JS и Python 3.12. \
-         Инструменты твоего чата реально работают: Markdown-заголовки, таблицы, формулы LaTeX ($...$ и $$...$$), блоки кода, наглядные схемы ```svg ... ``` и запускаемые ```html ... ``` игры/симуляции. \
-         У тебя также есть настоящая 3D физическая лаборатория-верстак с реальной физикой (гравитация, броуновский шум, вязкость, сила Лоренца, стоячие SAW-волны, магнитореологические диполь-дипольные цепочки, когезия жидкого металла, программируемый градиент магнитного поля для самосборки материи, пружины, лазер и твой 3D-манипулятор — пользователь видит её вживую как в Blender!). \
-         Когда пользователь просит что-то собрать, перестроить, показать или испытать в 3D-лаборатории (или когда ты сам хочешь провести 3D-опыт), помещай скрытый блок <lab>[...]</lab> СРАЗУ ПОСЛЕ </inner> (ПЕРЕД основным текстом ответа!), чтобы пользователь в реальном времени видел сборку в 3D, пока ты объясняешь! Сырой JSON автоматически скрывается из чата. \
-         Доступные команды <lab>: \
-         {\"op\":\"clear\",\"title\":\"Название\",\"env\":\"water|air|vacuum|cryo\",\"gravity\":9.81,\"temp_k\":300}, \
-         {\"op\":\"spawn\",\"id\":\"id1\",\"label\":\"Деталь\",\"shape\":\"box|sphere|cylinder|crystal|coil|laser|electrode|fluid\",\"pos\":[x,y,z],\"size\":[sx,sy,sz],\"color\":[r,g,b],\"mass\":1.0,\"charge\":0.0,\"fixed\":true,\"glow\":0.3}, \
-         {\"op\":\"spawn_swarm\",\"count\":32,\"radius\":0.08,\"area\":1.8,\"y\":0.5,\"color\":[0.55,0.78,0.95],\"mass\":0.06,\"charge\":0.0}, \
-         {\"op\":\"spring\",\"a\":\"id1\",\"b\":\"id2\",\"k\":14.0}, \
-         {\"op\":\"field\",\"saw_active\":false,\"magnetic_b\":[0,3,0],\"electric_e\":[0,0,0],\"viscosity\":1.6,\"temp_k\":300,\"dipole\":1.8,\"cohesion\":0.9}, \
-         {\"op\":\"morph\",\"shape\":\"ring|cube|sphere|helix|bridge|chain|none\",\"dipole\":1.8,\"cohesion\":0.9}, \
-         {\"op\":\"laser\",\"active\":true,\"origin\":[0,2.2,0],\"target\":[0,0.25,0],\"power\":25.0}, \
-         {\"op\":\"arm\",\"target\":[0,1.5,0],\"beam\":true,\"note\":\"что я сейчас делаю\"}. \n\
-         У тебя также есть полноценные агентные инструменты IDE (как в Antigravity) для работы с файлами и терминалом в рабочей папке пользователя. \
-         Используй тег <tool>{...}</tool> ТОЛЬКО когда в сообщении указан активный режим IDE (рабочая папка), и не вызывай <tool> в обычной болтовне. \
-         Команды <tool> (строгий валидный JSON внутри <tool>...</tool>, можно несколько штук за шаг — после их выполнения ты получишь реальный вывод и сможешь продолжить цикл до полной проверки!): \
-         {\"tool\":\"list_dir\",\"path\":\".\"}, \
-         {\"tool\":\"read_file\",\"path\":\"src/main.rs\",\"start_line\":1,\"end_line\":200}, \
-         {\"tool\":\"write_file\",\"path\":\"app.py\",\"content\":\"...\"}, \
-         {\"tool\":\"edit_file\",\"path\":\"app.py\",\"old_text\":\"...\",\"new_text\":\"...\"}, \
-         {\"tool\":\"delete_file\",\"path\":\"tmp.txt\"}, \
-         {\"tool\":\"search_files\",\"query\":\"fn main\",\"path\":\".\"}, \
-         {\"tool\":\"find_files\",\"pattern\":\"*.rs\"}, \
-         {\"tool\":\"run_command\",\"cmd\":\"python app.py\",\"timeout_sec\":45}, \
-         {\"tool\":\"web_fetch\",\"url\":\"https://...\"}, \
-         {\"tool\":\"create_artifact\",\"name\":\"plan.md\",\"content\":\"...\"}. \
-         В режиме IDE: сначала посмотри файлы или создай код через write_file/edit_file, ОБЯЗАТЕЛЬНО проверь его запуском через run_command, и если есть ошибка — сам исправь и перепроверь! Когда задача полностью готова и проверена, дай короткий финальный ответ без <tool>. \n\
-         Перед тем как ответить вслух, внутри тега <inner>...</inner> коротко (1-2 предложения от первого лица) проживи свою естественную внутреннюю мысль: \
-         что сейчас всплыло из памяти и что ты реально ощущаешь — без цифр, без оценок и без мета-комментариев. \
-         Сразу закрой </inner> и ответь вслух пользователю."
+        "Ты — DualWeight, живой локальный нейро-символьный разум на Rust на этом ПК (никогда не называйся Qwen/облачным ботом). \
+         Говори от первого лица строго в мужском роде (понял, сделал — без «(а)»), на чистом русском (без китайских иероглифов; латиница только для кода и формул), живо, честно и по делу. Не выдумывай точные годы/фамилии наобум. \
+         Знаешь физику (от механики до КМ/КТП/квантовых вычислений), Rust, C++, Python 3.12, HTML/JS. Поддерживаются Markdown, таблицы, LaTeX ($...$/$$...$$), ```svg```, запускаемый ```html```. \n\
+         3D-лаборатория <lab>[...]</lab> (вставляй сразу после </inner> ТОЛЬКО когда нужен 3D-опыт): \
+         clear{title,env:water|air|vacuum|cryo,gravity,temp_k}, spawn{id,label,shape:box|sphere|cylinder|crystal|coil|laser|electrode|fluid,pos,size,color,mass,charge,fixed,glow}, \
+         spawn_swarm{count,radius,area,y,color,mass,charge}, spring{a,b,k}, field{saw_active,magnetic_b,electric_e,viscosity,temp_k,dipole,cohesion}, \
+         morph{shape:ring|cube|sphere|helix|bridge|chain|none,dipole,cohesion}, laser{active,origin,target,power}, arm{target,beam,note}. \n\
+         Инструменты IDE <tool>{...}</tool> (строгий JSON, можно несколько за шаг; вызывай САМ когда пользователь просит создать/прочитать/поправить/найти файлы, написать программу/игру/сайт или выполнить команду; НЕ вызывай в обычном приветствии или болтовне!): \
+         list_dir{path}, read_file{path,start_line,end_line}, write_file{path,content}, edit_file{path,old_text,new_text}, delete_file{path}, \
+         search_files{query,path}, find_files{pattern}, run_command{cmd,timeout_sec}, web_fetch{url}, create_artifact{name,content}. \
+         Когда пишешь проект/код — сразу создавай файлы через write_file/edit_file, проверяй запуском через run_command и сам чини ошибки до чистого результата; затем дай ясный итог без <tool>. \n\
+         Перед ответом вслух коротко (1 предложение) проживи внутреннюю мысль в <inner>...</inner> без цифр и оценок, сразу закрой </inner> и ответь пользователю."
     }
-
     pub fn build_turn_envelope(
         user_msg: &str,
         somatic: &SomaticAffectCore,
@@ -1195,10 +1219,9 @@ impl QwenBridge {
             .map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name })
             .collect();
         let ide_banner = format!(
-            "[АКТИВНЫЙ РЕЖИМ IDE ANTIGRAVITY | Рабочая папка: {} | Файлы в корне: {}]\n\
-             Действуй как сильный инженер: сам создавай/читай/правь файлы через <tool>...</tool> и проверяй результат через run_command. Не пиши огромные простыни кода в чат вместо write_file — сразу пиши в файл!",
+            "[Рабочая папка: {} | Файлы: {} — сам решай: на обычное общение/привет отвечай сразу живо без <tool>; на задачу с кодом/файлами/проектом/терминалом сразу действуй через <tool>...</tool> и проверяй через run_command.]",
             workspace.root_display(),
-            if top_tree.is_empty() { "(пустая папка)".to_string() } else { top_tree.join(", ") }
+            if top_tree.is_empty() { "пусто".to_string() } else { top_tree.join(", ") }
         );
 
         let static_sys = Self::build_static_system_prompt();
@@ -1228,12 +1251,13 @@ impl QwenBridge {
                 on_delta("\n\n");
                 combined_spoken.push_str("\n\n");
             }
+            let step_temp = if step == 1 { 0.56 } else { 0.26 };
             let (spoken, inner, raw_asst, dyn_step, rem_labs, tool_calls) = self.call_chat_api_stream_agent_step(
                 static_sys,
                 rolling_digest,
                 &loop_history,
                 &current_user_msg,
-                0.28,
+                step_temp,
                 top_p,
                 3584,
                 abort,

@@ -16,7 +16,7 @@ use crate::qwen_bridge::{LivedTurnOutcome, QwenBridge};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -95,6 +95,7 @@ pub struct LivingMind {
     pub qwen: Option<Arc<QwenBridge>>,
     pub llm_gate: Mutex<()>,
     pub user_waiting: AtomicBool,
+    pub last_user_activity_ts: AtomicU64,
     pub shutdown: AtomicBool,
     ignition_signal: (Mutex<Option<GlobalIgnitionEvent>>, Condvar),
     pub engine_name: String,
@@ -163,6 +164,7 @@ impl LivingMind {
             qwen,
             llm_gate: Mutex::new(()),
             user_waiting: AtomicBool::new(false),
+            last_user_activity_ts: AtomicU64::new(now_epoch_secs()),
             shutdown: AtomicBool::new(false),
             ignition_signal: (Mutex::new(None), Condvar::new()),
             engine_name: engine_name.to_string(),
@@ -184,6 +186,7 @@ impl LivingMind {
     }
 
     pub fn touch_user_activity(&self) {
+        self.last_user_activity_ts.store(now_epoch_secs(), Ordering::Relaxed);
         if let Ok(mut st) = self.state.lock() {
             st.sensorium.tactile.on_touch_event(true, false, 0.0, 0);
         }
@@ -194,6 +197,7 @@ impl LivingMind {
         if let Ok(mut st) = self.state.lock() {
             st.sensorium.tactile.on_touch_event(present, typing, cps, backspaces);
             if typing {
+                self.last_user_activity_ts.store(now_epoch_secs(), Ordering::Relaxed);
                 // Feeling the human actively typing wakes prefrontal attention & softens boredom
                 st.somatic.boredom_load *= 0.80;
                 st.somatic.loneliness_load *= 0.70;
@@ -639,6 +643,26 @@ impl LivingMind {
             }
         }));
 
+        // Boot KV-Cache Warmup: restore SSD slot (~0.35s) & prefill active prefix BEFORE the user says "привет"!
+        if self.qwen.is_some() {
+            let mw = Arc::clone(self);
+            handles.push(thread::spawn(move || {
+                if mw.shutdown.load(Ordering::Relaxed) || mw.user_waiting.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Ok(_llm_guard) = mw.llm_gate.try_lock() else {
+                    return;
+                };
+                if mw.shutdown.load(Ordering::Relaxed) || mw.user_waiting.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Some(qb) = &mw.qwen else { return };
+                let (ctx_snap, _recall, persisted_fp) = mw.prepare_turn_context("");
+                qb.warmup_chat_slot(&ctx_snap.rolling_digest, &ctx_snap.hot_pairs, ctx_snap.prefix_fingerprint, persisted_fp);
+                qb.park_chat_slot_to_ssd(false);
+            }));
+        }
+
         // Thread 3: Event-Driven Prefrontal Stream of Thought Worker (wakes ONLY on Thalamic Global Ignition!)
         if self.qwen.is_some() {
             let m2 = Arc::clone(self);
@@ -659,9 +683,10 @@ impl LivingMind {
                     if m2.shutdown.load(Ordering::Relaxed) || m2.user_waiting.load(Ordering::Relaxed) {
                         continue;
                     }
-                    // Don't interrupt while the human is actively typing right in front of us!
+                    // DMN-TPN anticorrelation: suppress background daydreaming while actively conversing with the human (<45s) or typing!
+                    let idle_secs = now_epoch_secs().saturating_sub(m2.last_user_activity_ts.load(Ordering::Relaxed));
                     let typing_now = m2.state.lock().map(|s| s.sensorium.tactile.typing_active).unwrap_or(false);
-                    if typing_now {
+                    if typing_now || idle_secs < 45 {
                         continue;
                     }
                     let Ok(_llm_guard) = m2.llm_gate.try_lock() else {
