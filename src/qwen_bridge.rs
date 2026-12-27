@@ -526,8 +526,8 @@ impl QwenBridge {
         let sys = Self::build_static_system_prompt();
         let mut messages = vec![json!({ "role": "system", "content": sys })];
         if !rolling_digest.trim().is_empty() {
-            messages.push(json!({ "role": "user", "content": format!("[Краткая память ранних шагов диалога на SSD]:\n{rolling_digest}") }));
-            messages.push(json!({ "role": "assistant", "content": "Помню контекст наших прошлых шагов." }));
+            messages.push(json!({ "role": "user", "content": format!("[Сводка ранних этапов диалога (полные тексты в SSD-архиве)]:\n{}", rolling_digest.trim()) }));
+            messages.push(json!({ "role": "assistant", "content": "Принял сводку ранних шагов, помню контекст и продолжаю диалог." }));
         }
         for (u, a) in hot_history {
             messages.push(json!({ "role": "user", "content": u }));
@@ -835,11 +835,11 @@ impl QwenBridge {
             "messages": messages,
             "temperature": temp,
             "top_p": top_p,
-            "top_k": 20,
-            "min_p": 0.01,
-            "presence_penalty": 0.15,
-            "repeat_penalty": 1.06,
-            "repeat_last_n": 96,
+            "top_k": 24,
+            "min_p": 0.06,
+            "presence_penalty": 0.45,
+            "repeat_penalty": 1.12,
+            "repeat_last_n": 384,
             "max_tokens": max_tokens,
             "cache_prompt": cache_prompt,
             "stream": stream
@@ -1207,7 +1207,7 @@ impl QwenBridge {
         TD: FnMut(usize, &ToolExecutionResult),
     {
         let trimmed = user_msg.trim();
-        let (_legacy_sys, (_t, top_p, _m), recalled) =
+        let (_legacy_sys, (som_temp, top_p, _m), recalled) =
             Self::prepare_lived_prompt(trimmed, somatic_snapshot, brain, felt_body);
         self.ensure_chat_slot_restored_from_ssd(expected_prefix_fp, persisted_fp);
 
@@ -1251,7 +1251,7 @@ impl QwenBridge {
                 on_delta("\n\n");
                 combined_spoken.push_str("\n\n");
             }
-            let step_temp = if step == 1 { 0.56 } else { 0.26 };
+            let step_temp = if step == 1 { som_temp.clamp(0.55, 0.82) } else { 0.26 };
             let (spoken, inner, raw_asst, dyn_step, rem_labs, tool_calls) = self.call_chat_api_stream_agent_step(
                 static_sys,
                 rolling_digest,
@@ -1357,7 +1357,8 @@ impl QwenBridge {
     /// numeric gibberish, prompt echoes, and repetitive thought loops BEFORE they enter memory or UI!
     pub fn pfc_accepts_thought(text: &str, dynamics: &NeuralDynamics, recent_thoughts: &[String]) -> bool {
         let t = text.trim();
-        if t.chars().count() < 24 || has_cjk(t) {
+        let has_foreign_script = t.chars().any(|c| c.is_alphabetic() && !c.is_ascii_alphabetic() && !matches!(c as u32, 0x0400..=0x04FF));
+        if t.chars().count() < 24 || has_cjk(t) || has_foreign_script {
             return false;
         }
         // Reject hybrid Latin+Cyrillic token bleed like "warно-то" or "ниcompetence"
