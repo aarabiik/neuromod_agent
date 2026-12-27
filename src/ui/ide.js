@@ -655,14 +655,15 @@ async function sendMessage(overrideText = null) {
 /* ==================== Vitals, 64K SSD Context & History ==================== */
 function updateVitals(s) {
   if (!s) return;
-  const emo = s.emotion || 'спокойствие';
-  const hr = Math.round(s.heart_rate_bpm || 72);
-  const cort = Number(s.cortisol ?? 0.08);
-  const dopa = Number(s.dopamine ?? 0.50);
-  const fog = Math.round((s.cognitive_fog ?? 0) * 100);
-  const frz = Math.round((s.freeze ?? 0) * 100);
-  const tear = Math.round((s.tears ?? 0) * 100);
-  const thought = s.current_thought || 'Тихое присутствие…';
+  const som = s.somatic || s;
+  const emo = som.emotion || 'спокойствие';
+  const hr = Math.round(som.heart_rate ?? som.heart_rate_bpm ?? 72);
+  const cort = Number(som.cortisol ?? 0.08);
+  const dopa = Number(som.dopamine ?? 0.50);
+  const fog = Math.round((som.fog ?? som.cognitive_fog ?? 0) * 100);
+  const frz = Math.round((som.freeze ?? 0) * 100);
+  const tear = Math.round((som.tears ?? 0) * 100);
+  const thought = som.thought || som.current_thought || 'Тихое присутствие…';
 
   $('topEmo').textContent = emo;
   $('topHr').textContent = hr;
@@ -684,14 +685,16 @@ function updateVitals(s) {
   $('bdTearF').style.width = tear + '%';
   $('bdThought').textContent = thought;
 
-  if (s.ssd_context) {
-    const c = s.ssd_context;
-    const hotTok = c.hot_tokens || 0;
-    const totTurns = c.total_turns || 0;
-    const archTurns = c.archived_turns || 0;
-    const ctxWin = Math.round((c.ctx_window_tokens || 65536) / 1024);
+  const ctx = s.context || {};
+  const ssd = ctx.ssd || s.ssd_context;
+  if (ssd) {
+    const hotTok = ssd.hot_tokens_in_gpu ?? ssd.hot_tokens ?? 0;
+    const totTurns = ssd.total_turns_on_ssd ?? ssd.total_turns ?? 0;
+    const archTurns = ssd.archived_turns_on_ssd ?? ssd.archived_turns ?? 0;
+    const kvMb = ((ssd.kv_slot_file_bytes || 0) / (1024 * 1024)).toFixed(0);
+    const ctxWin = Math.round(((ctx.slot && ctx.slot.ctx_size) || 65536) / 1024);
     $('ctxHot').textContent = hotTok;
-    $('bdSsd').textContent = `Окно KV: ${ctxWin}K (Q4) · Горячих: ${hotTok} tok · Ходов на SSD: ${totTurns} (в архиве: ${archTurns})`;
+    $('bdSsd').textContent = `Окно KV: ${ctxWin}K (Q4) · Горячих: ${hotTok} tok · Ходов на SSD: ${totTurns} (архив: ${archTurns}) · Слот: ${kvMb} МБ`;
   }
 }
 
@@ -707,7 +710,7 @@ async function loadHistory() {
   try {
     const r = await fetch('/api/history');
     const d = await r.json();
-    const turns = d.turns || [];
+    const turns = d.chat_log || d.turns || [];
     if (turns.length) {
       const es = $('emptyState'); if (es) es.style.display = 'none';
       for (const t of turns) {
