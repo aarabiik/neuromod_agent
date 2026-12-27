@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use crate::agent_ide::{AgentWorkspace, ToolExecutionResult};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -116,6 +118,7 @@ pub struct InnerTagStreamParser {
     spoken_buf: String,
     lab_tail_buf: String,
     lab_blocks: Vec<String>,
+    tool_blocks: Vec<String>,
     leading_trimmed: bool,
 }
 
@@ -213,33 +216,54 @@ impl InnerTagStreamParser {
             if self.phase == 4 {
                 if let Some(end_idx) = self.lab_tail_buf.find("</lab>") {
                     let body = self.lab_tail_buf[..end_idx].trim().to_string();
-                    if !body.is_empty() {
-                        self.lab_blocks.push(body);
-                    }
+                    if !body.is_empty() { self.lab_blocks.push(body); }
                     self.lab_tail_buf = self.lab_tail_buf[end_idx + "</lab>".len()..].to_string();
                     self.phase = 3;
-                } else {
-                    break;
-                }
-            } else if let Some(start_idx) = self.lab_tail_buf.find("<lab>") {
-                let before = self.lab_tail_buf[..start_idx].to_string();
-                self.emit_clean_text(&before, on_spoken);
-                self.lab_tail_buf = self.lab_tail_buf[start_idx + "<lab>".len()..].to_string();
-                self.phase = 4;
+                } else { break; }
+            } else if self.phase == 5 {
+                if let Some(end_idx) = self.lab_tail_buf.find("</tool>") {
+                    let body = self.lab_tail_buf[..end_idx].trim().to_string();
+                    if !body.is_empty() { self.tool_blocks.push(body); }
+                    self.lab_tail_buf = self.lab_tail_buf[end_idx + "</tool>".len()..].to_string();
+                    self.phase = 3;
+                } else { break; }
             } else {
-                // Keep up to 4 trailing chars if they could be a split prefix of "<lab>"
-                let hold = ["<lab", "<la", "<l", "<"]
-                    .iter()
-                    .find(|p| self.lab_tail_buf.ends_with(**p))
-                    .map(|p| p.len())
-                    .unwrap_or(0);
-                let emit_len = self.lab_tail_buf.len() - hold;
-                if emit_len > 0 {
-                    let out = self.lab_tail_buf[..emit_len].to_string();
-                    self.lab_tail_buf = self.lab_tail_buf[emit_len..].to_string();
-                    self.emit_clean_text(&out, on_spoken);
+                let lab_pos = self.lab_tail_buf.find("<lab>");
+                let tool_pos = self.lab_tail_buf.find("<tool>");
+                match (lab_pos, tool_pos) {
+                    (Some(lp), Some(tp)) if tp < lp => {
+                        let before = self.lab_tail_buf[..tp].to_string();
+                        self.emit_clean_text(&before, on_spoken);
+                        self.lab_tail_buf = self.lab_tail_buf[tp + "<tool>".len()..].to_string();
+                        self.phase = 5;
+                    }
+                    (Some(lp), _) => {
+                        let before = self.lab_tail_buf[..lp].to_string();
+                        self.emit_clean_text(&before, on_spoken);
+                        self.lab_tail_buf = self.lab_tail_buf[lp + "<lab>".len()..].to_string();
+                        self.phase = 4;
+                    }
+                    (None, Some(tp)) => {
+                        let before = self.lab_tail_buf[..tp].to_string();
+                        self.emit_clean_text(&before, on_spoken);
+                        self.lab_tail_buf = self.lab_tail_buf[tp + "<tool>".len()..].to_string();
+                        self.phase = 5;
+                    }
+                    (None, None) => {
+                        let hold = ["<tool", "<too", "<to", "<t", "<lab", "<la", "<l", "<"]
+                            .iter()
+                            .find(|p| self.lab_tail_buf.ends_with(**p))
+                            .map(|p| p.len())
+                            .unwrap_or(0);
+                        let emit_len = self.lab_tail_buf.len() - hold;
+                        if emit_len > 0 {
+                            let out = self.lab_tail_buf[..emit_len].to_string();
+                            self.lab_tail_buf = self.lab_tail_buf[emit_len..].to_string();
+                            self.emit_clean_text(&out, on_spoken);
+                        }
+                        break;
+                    }
                 }
-                break;
             }
         }
     }
@@ -266,12 +290,16 @@ impl InnerTagStreamParser {
     }
 
     /// Finalize stream and return `(spoken_reply, inner_thought, lab_json_blocks)` without ever dropping trailing `<lab>` blocks.
-    pub fn finish_with_labs<F: FnMut(&str)>(mut self, on_spoken: &mut F) -> (String, String, Vec<String>) {
+    pub fn finish_with_labs<F: FnMut(&str)>(self, on_spoken: &mut F) -> (String, String, Vec<String>) {
+        let (spoken, inner, labs, _tools) = self.finish_with_labs_and_tools(on_spoken);
+        (spoken, inner, labs)
+    }
+
+    pub fn finish_with_labs_and_tools<F: FnMut(&str)>(mut self, on_spoken: &mut F) -> (String, String, Vec<String>, Vec<String>) {
         if self.phase == 0 && !self.probe_buf.is_empty() {
             let rem = std::mem::take(&mut self.probe_buf);
             self.emit_spoken(&rem, on_spoken);
         } else if self.phase == 1 && self.spoken_buf.is_empty() && !self.inner_buf.is_empty() {
-            // Guaranteed fallback: never return an empty spoken reply even if model omitted closing tag!
             if let Some(p_idx) = self.inner_buf.find("\n\n") {
                 let after = self.inner_buf[p_idx + 2..].to_string();
                 self.inner_buf.truncate(p_idx);
@@ -287,18 +315,30 @@ impl InnerTagStreamParser {
                 self.lab_blocks.push(candidate);
             }
             self.lab_tail_buf.clear();
+        } else if self.phase == 5 {
+            let candidate = self.lab_tail_buf.trim().to_string();
+            if !candidate.is_empty() && serde_json::from_str::<Value>(&candidate).is_ok() {
+                self.tool_blocks.push(candidate);
+            }
+            self.lab_tail_buf.clear();
         } else if !self.lab_tail_buf.is_empty() {
             let rem = std::mem::take(&mut self.lab_tail_buf);
             self.emit_clean_text(&rem, on_spoken);
         }
-        let (clean_spoken, extra_labs) = crate::phys_lab::extract_lab_commands(&strip_think_tags(&self.spoken_buf));
+        let (no_lab, extra_labs) = crate::phys_lab::extract_lab_commands(&strip_think_tags(&self.spoken_buf));
+        let (clean_spoken, extra_tools) = crate::agent_ide::extract_tool_calls(&no_lab);
         self.lab_blocks.extend(extra_labs);
+        self.tool_blocks.extend(extra_tools);
         let inner = self.inner_buf.trim().to_string();
-        (clean_spoken, inner, self.lab_blocks)
+        (clean_spoken, inner, self.lab_blocks, self.tool_blocks)
     }
 
     pub fn take_lab_blocks(&mut self) -> Vec<String> {
         std::mem::take(&mut self.lab_blocks)
+    }
+
+    pub fn take_tool_blocks(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tool_blocks)
     }
 }
 
@@ -553,6 +593,20 @@ impl QwenBridge {
          {\"op\":\"morph\",\"shape\":\"ring|cube|sphere|helix|bridge|chain|none\",\"dipole\":1.8,\"cohesion\":0.9}, \
          {\"op\":\"laser\",\"active\":true,\"origin\":[0,2.2,0],\"target\":[0,0.25,0],\"power\":25.0}, \
          {\"op\":\"arm\",\"target\":[0,1.5,0],\"beam\":true,\"note\":\"что я сейчас делаю\"}. \n\
+         У тебя также есть полноценные агентные инструменты IDE (как в Antigravity) для работы с файлами и терминалом в рабочей папке пользователя. \
+         Используй тег <tool>{...}</tool> ТОЛЬКО когда в сообщении указан активный режим IDE (рабочая папка), и не вызывай <tool> в обычной болтовне. \
+         Команды <tool> (строгий валидный JSON внутри <tool>...</tool>, можно несколько штук за шаг — после их выполнения ты получишь реальный вывод и сможешь продолжить цикл до полной проверки!): \
+         {\"tool\":\"list_dir\",\"path\":\".\"}, \
+         {\"tool\":\"read_file\",\"path\":\"src/main.rs\",\"start_line\":1,\"end_line\":200}, \
+         {\"tool\":\"write_file\",\"path\":\"app.py\",\"content\":\"...\"}, \
+         {\"tool\":\"edit_file\",\"path\":\"app.py\",\"old_text\":\"...\",\"new_text\":\"...\"}, \
+         {\"tool\":\"delete_file\",\"path\":\"tmp.txt\"}, \
+         {\"tool\":\"search_files\",\"query\":\"fn main\",\"path\":\".\"}, \
+         {\"tool\":\"find_files\",\"pattern\":\"*.rs\"}, \
+         {\"tool\":\"run_command\",\"cmd\":\"python app.py\",\"timeout_sec\":45}, \
+         {\"tool\":\"web_fetch\",\"url\":\"https://...\"}, \
+         {\"tool\":\"create_artifact\",\"name\":\"plan.md\",\"content\":\"...\"}. \
+         В режиме IDE: сначала посмотри файлы или создай код через write_file/edit_file, ОБЯЗАТЕЛЬНО проверь его запуском через run_command, и если есть ошибка — сам исправь и перепроверь! Когда задача полностью готова и проверена, дай короткий финальный ответ без <tool>. \n\
          Перед тем как ответить вслух, внутри тега <inner>...</inner> коротко (1-2 предложения от первого лица) проживи свою естественную внутреннюю мысль: \
          что сейчас всплыло из памяти и что ты реально ощущаешь — без цифр, без оценок и без мета-комментариев. \
          Сразу закрой </inner> и ответь вслух пользователю."
@@ -1016,6 +1070,248 @@ impl QwenBridge {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn call_chat_api_stream_agent_step<F: FnMut(&str), L: FnMut(&str)>(
+        &self,
+        system_prompt: &str,
+        rolling_digest: &str,
+        history: &[(String, String)],
+        user_msg: &str,
+        temp: f32,
+        top_p: f32,
+        max_tokens: usize,
+        abort: &AtomicBool,
+        mut on_delta: F,
+        mut on_lab: L,
+    ) -> Result<(String, String, String, NeuralDynamics, Vec<String>, Vec<String>), String> {
+        let payload = Self::build_payload_prefix_stable(
+            system_prompt, rolling_digest, history, user_msg, temp, top_p, max_tokens, true, true, true,
+        );
+        let url = format!("{}/v1/chat/completions", self.base_url());
+        let resp = self
+            .agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&payload.to_string())
+            .map_err(|e| match e { ureq::Error::Status(code, r) => format!("Qwen4 HTTP {code}: {}", r.into_string().unwrap_or_default()), other => format!("Qwen4 stream error: {other}") })?;
+
+        let mut reader = BufReader::new(resp.into_reader());
+        let mut line = String::new();
+        let mut parser = InnerTagStreamParser::new();
+        let mut lp_acc = LogprobAccumulator::default();
+        let mut raw_assistant = String::new();
+        let mut collected_tools: Vec<String> = Vec::new();
+
+        loop {
+            if abort.load(Ordering::Relaxed) { break; }
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|e| format!("Stream read error: {e}"))?;
+            if n == 0 { break; }
+            let trimmed = line.trim();
+            let Some(data) = trimmed.strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                if data == "[DONE]" { break; }
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            if let Some(tm) = v.get("timings").filter(|x| x.is_object()) {
+                let cache_n = tm["cache_n"].as_u64().unwrap_or(0) as usize;
+                let prompt_n = tm["prompt_n"].as_u64().unwrap_or(0) as usize;
+                let pp_tps = tm["prompt_per_second"].as_f64().unwrap_or(0.0);
+                let tg_tps = tm["predicted_per_second"].as_f64().unwrap_or(0.0);
+                if let Ok(mut st) = self.slot_cache.lock() {
+                    st.chat_slot_warm = true;
+                    st.slot_dirty_by_bg = false;
+                    st.last_cached_tokens = cache_n;
+                    st.last_prompt_tokens = prompt_n;
+                    st.last_pp_tps = pp_tps;
+                    st.last_tg_tps = tg_tps;
+                }
+                let tot = (cache_n + prompt_n).max(1);
+                println!(
+                    "[Qwen4 Agent KV] cached={cache_n}/{tot} tok ({:.1}% hit!) | eval={prompt_n} tok ({pp_tps:.1} t/s) | gen={tg_tps:.1} t/s",
+                    (cache_n as f64 / tot as f64) * 100.0
+                );
+            }
+            Self::ingest_logprobs_chunk(&v, &mut lp_acc);
+            if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
+                if !delta.is_empty() {
+                    raw_assistant.push_str(delta);
+                    parser.push(delta, &mut on_delta);
+                    for blk in parser.take_lab_blocks() { on_lab(&blk); }
+                    collected_tools.extend(parser.take_tool_blocks());
+                }
+            }
+        }
+        if let Ok(mut st) = self.slot_cache.lock() {
+            st.chat_slot_warm = true;
+            st.slot_dirty_by_bg = false;
+        }
+        let (spoken, inner, remaining_labs, remaining_tools) = parser.finish_with_labs_and_tools(&mut on_delta);
+        collected_tools.extend(remaining_tools);
+        Ok((spoken, inner, raw_assistant, lp_acc.finish(), remaining_labs, collected_tools))
+    }
+
+    /// Full Autonomous Multi-Step Antigravity Agent Loop (up to 10 steps, 95-99% KV-cache reuse across steps!).
+    /// Executes real workspace tools (`list_dir`, `read_file`, `write_file`, `edit_file`, `search_files`,
+    /// `find_files`, `run_command`, `web_fetch`, `create_artifact`), auto-repairs compiler/test errors in a loop,
+    /// and couples build success/failure into `SomaticAffectCore`!
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_agent_ide_turn_stream<F, L, TS, TD>(
+        &self,
+        user_msg: &str,
+        workspace: &AgentWorkspace,
+        rolling_digest: &str,
+        hot_history: &[(String, String)],
+        somatic_snapshot: &SomaticAffectCore,
+        brain: &Arc<Mutex<BrainBridge>>,
+        felt_body: Option<&str>,
+        ssd_recall: Option<&str>,
+        expected_prefix_fp: u64,
+        persisted_fp: u64,
+        abort: &AtomicBool,
+        mut on_delta: F,
+        mut on_lab: L,
+        mut on_tool_start: TS,
+        mut on_tool_done: TD,
+    ) -> Result<(LivedTurnOutcome, usize, bool), String>
+    where
+        F: FnMut(&str),
+        L: FnMut(&str),
+        TS: FnMut(usize, &str, &str),
+        TD: FnMut(usize, &ToolExecutionResult),
+    {
+        let trimmed = user_msg.trim();
+        let (_legacy_sys, (_t, top_p, _m), recalled) =
+            Self::prepare_lived_prompt(trimmed, somatic_snapshot, brain, felt_body);
+        self.ensure_chat_slot_restored_from_ssd(expected_prefix_fp, persisted_fp);
+
+        // Snapshot top-level workspace entries for immediate agent situational awareness
+        let top_tree: Vec<String> = workspace
+            .file_tree(1)
+            .into_iter()
+            .take(24)
+            .map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name })
+            .collect();
+        let ide_banner = format!(
+            "[АКТИВНЫЙ РЕЖИМ IDE ANTIGRAVITY | Рабочая папка: {} | Файлы в корне: {}]\n\
+             Действуй как сильный инженер: сам создавай/читай/правь файлы через <tool>...</tool> и проверяй результат через run_command. Не пиши огромные простыни кода в чат вместо write_file — сразу пиши в файл!",
+            workspace.root_display(),
+            if top_tree.is_empty() { "(пустая папка)".to_string() } else { top_tree.join(", ") }
+        );
+
+        let static_sys = Self::build_static_system_prompt();
+        let first_envelope = Self::build_turn_envelope(
+            trimmed, somatic_snapshot, recalled.as_deref(), felt_body, ssd_recall, Some(&ide_banner),
+        );
+
+        let mut loop_history: Vec<(String, String)> = hot_history.to_vec();
+        let mut current_user_msg = first_envelope.clone();
+        let mut combined_spoken = String::new();
+        let mut last_inner = String::new();
+        let mut last_raw_assistant = String::new();
+        let mut last_dynamics = NeuralDynamics::default();
+        let mut all_labs: Vec<String> = Vec::new();
+        let mut total_tools_run = 0usize;
+        let mut had_failure = false;
+        let mut succeeded_after_work = false;
+        let max_steps = 10usize;
+
+        for step in 1..=max_steps {
+            if abort.load(Ordering::Relaxed) {
+                if !combined_spoken.is_empty() { combined_spoken.push_str("\n\n"); }
+                combined_spoken.push_str("*(Агент остановлен пользователем.)*");
+                break;
+            }
+            if step > 1 && !combined_spoken.is_empty() {
+                on_delta("\n\n");
+                combined_spoken.push_str("\n\n");
+            }
+            let (spoken, inner, raw_asst, dyn_step, rem_labs, tool_calls) = self.call_chat_api_stream_agent_step(
+                static_sys,
+                rolling_digest,
+                &loop_history,
+                &current_user_msg,
+                0.28,
+                top_p,
+                3584,
+                abort,
+                &mut on_delta,
+                &mut on_lab,
+            )?;
+
+            if !spoken.trim().is_empty() {
+                combined_spoken.push_str(spoken.trim());
+            }
+            if !inner.is_empty() { last_inner = inner; }
+            if !raw_asst.is_empty() { last_raw_assistant = raw_asst.clone(); }
+            if dyn_step.n_tokens > 0 { last_dynamics = dyn_step; }
+            all_labs.extend(rem_labs);
+
+            if tool_calls.is_empty() || abort.load(Ordering::Relaxed) {
+                break;
+            }
+
+            // Execute all requested tool calls and build compact feedback for next step (98% KV-cache hit!)
+            let mut feedback = format!("[Результаты инструментов IDE — шаг {step}/{max_steps}]:\n");
+            for raw_tool in &tool_calls {
+                if abort.load(Ordering::Relaxed) { break; }
+                let tname = serde_json::from_str::<Value>(raw_tool)
+                    .ok()
+                    .and_then(|v| v["tool"].as_str().or_else(|| v["name"].as_str()).map(str::to_string))
+                    .unwrap_or_else(|| "tool".to_string());
+                on_tool_start(step, &tname, raw_tool);
+                let res = workspace.execute_tool_json(raw_tool);
+                total_tools_run += 1;
+                if res.ok {
+                    if res.tool == "run_command" || res.tool == "write_file" || res.tool == "edit_file" {
+                        succeeded_after_work = true;
+                    }
+                } else {
+                    had_failure = true;
+                }
+                on_tool_done(step, &res);
+                feedback.push_str(&format!(
+                    "--- {} ({}, {} ms) ---\n{}\n",
+                    res.summary,
+                    if res.ok { "OK" } else { "ERROR" },
+                    res.elapsed_ms,
+                    res.output
+                ));
+            }
+            feedback.push_str("\nПродолжай: если была ошибка — исправь её через edit_file/write_file и снова проверь; если всё готово и проверено — дай ясный итоговый ответ пользователю без тегов <tool>.");
+
+            // Keep exact (current_user_msg, raw_asst) in loop_history so Step N+1 hits ~98% GPU KV-cache!
+            loop_history.push((current_user_msg, raw_asst));
+            current_user_msg = feedback;
+        }
+
+        let final_reply = if combined_spoken.trim().is_empty() {
+            format!("Выполнил {total_tools_run} действий в рабочей папке `{}`.", workspace.root_display())
+        } else {
+            combined_spoken.trim().to_string()
+        };
+        let probe_text = if !last_inner.is_empty() { last_inner.as_str() } else { final_reply.as_str() };
+        let readout = self.amygdala.read_experience(probe_text, &last_dynamics);
+        let eureka = succeeded_after_work && (had_failure || total_tools_run >= 2);
+
+        Ok((
+            LivedTurnOutcome {
+                reply: final_reply,
+                inner_thought: last_inner,
+                used_memory: recalled.is_some() || ssd_recall.is_some(),
+                recalled_memory: recalled,
+                dynamics: last_dynamics,
+                readout,
+                lab_commands: all_labs,
+                sent_user_prompt: if total_tools_run == 0 { Some(first_envelope) } else { None },
+                raw_assistant: if total_tools_run == 0 && !last_raw_assistant.is_empty() { Some(last_raw_assistant) } else { None },
+            },
+            total_tools_run,
+            eureka,
+        ))
+    }
     pub fn chat_turn(
         &self,
         user_msg: &str,

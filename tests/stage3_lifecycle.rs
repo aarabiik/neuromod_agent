@@ -341,7 +341,9 @@ fn test_minimal_web_ui_server_endpoints_and_clean_shutdown() {
     // 1. GET / serves minimalist ChatGPT-style HTML UI
     let html_resp = send_raw("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(html_resp.starts_with("HTTP/1.1 200 OK"), "bad html resp: {}", &html_resp[..html_resp.len().min(80)]);
-    assert!(html_resp.contains("DualWeight") && html_resp.contains("/api/chat") && html_resp.contains("/api/shutdown"));
+    assert!(html_resp.contains("DualWeight") && html_resp.contains("/ide.js"));
+    let js_resp = send_raw("GET /ide.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert!(js_resp.contains("/api/chat-stream") && js_resp.contains("/api/shutdown"));
 
     // 2. GET /api/status returns JSON model & somatic stats
     let st_resp = send_raw("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
@@ -845,4 +847,174 @@ fn test_ssd_context_vault_block_compaction_prefix_stability_and_bm25_recall() {
     assert!(env.contains("GPU 48°C") && env.contains("КВАНТ-9042") && env.contains("Привет"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+#[test]
+fn test_antigravity_ide_workspace_tools_and_jail() {
+    use neuromod_agent::agent_ide::{extract_tool_calls, AgentWorkspace};
+    use serde_json::json;
+
+    let tmp_dir = std::env::temp_dir().join("neuromod_antigravity_tools_test");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws = AgentWorkspace::open_or_create(&tmp_dir).expect("create workspace");
+
+    // 1. Path traversal jail MUST block escape outside workspace
+    let esc = ws.execute_tool_json(&json!({ "tool": "read_file", "path": "../../Windows/win.ini" }).to_string());
+    assert!(!esc.ok, "Path escape must be blocked!");
+
+    // 2. write_file + read_file (with line range)
+    let w = ws.execute_tool_json(&json!({
+        "tool": "write_file",
+        "path": "src/calc.py",
+        "content": "def add(a, b):\n    return a + b\n\nprint(add(20, 22))\n"
+    }).to_string());
+    assert!(w.ok && w.fs_changed && w.changed_path.as_deref() == Some("src/calc.py"));
+
+    let r = ws.execute_tool_json(&json!({ "tool": "read_file", "path": "src/calc.py", "start_line": 1, "end_line": 2 }).to_string());
+    assert!(r.ok && r.output.contains("1: def add(a, b):") && r.output.contains("2:     return a + b"));
+
+    // 3. Surgical edit_file + missing-fragment error check
+    let e_bad = ws.execute_tool_json(&json!({
+        "tool": "edit_file", "path": "src/calc.py", "old_text": "NON_EXISTENT", "new_text": "X"
+    }).to_string());
+    assert!(!e_bad.ok);
+
+    let e_ok = ws.execute_tool_json(&json!({
+        "tool": "edit_file", "path": "src/calc.py",
+        "old_text": "return a + b",
+        "new_text": "return a + b + 1"
+    }).to_string());
+    assert!(e_ok.ok && e_ok.fs_changed);
+
+    // 4. list_dir, search_files (grep), find_files, create_artifact
+    let ld = ws.execute_tool_json(&json!({ "tool": "list_dir", "path": "src" }).to_string());
+    assert!(ld.ok && ld.output.contains("calc.py"));
+
+    let sf = ws.execute_tool_json(&json!({ "tool": "search_files", "query": "a + b + 1" }).to_string());
+    assert!(sf.ok && sf.output.contains("src/calc.py:2:"));
+
+    let ff = ws.execute_tool_json(&json!({ "tool": "find_files", "pattern": "*.py" }).to_string());
+    assert!(ff.ok && ff.output.contains("src/calc.py"));
+
+    let art = ws.execute_tool_json(&json!({ "tool": "create_artifact", "name": "plan.md", "content": "# Plan\nAll good." }).to_string());
+    assert!(art.ok && art.changed_path.as_deref() == Some(".dualweight/artifacts/plan.md"));
+
+    // 5. Real shell command + destructive-command protection
+    let cmd_ok = ws.execute_tool_json(&json!({ "tool": "run_command", "cmd": "Write-Output 'DW_ANTIGRAVITY_42'" }).to_string());
+    assert!(cmd_ok.ok && cmd_ok.exit_code == Some(0) && cmd_ok.output.contains("DW_ANTIGRAVITY_42"), "out={}", cmd_ok.output);
+
+    let cmd_blocked = ws.execute_tool_json(&json!({ "tool": "run_command", "cmd": "format C: /q" }).to_string());
+    assert!(!cmd_blocked.ok && cmd_blocked.output.contains("заблокирована"));
+
+    // 6. delete_file + extract_tool_calls helper
+    let del = ws.execute_tool_json(&json!({ "tool": "delete_file", "path": "src/calc.py" }).to_string());
+    assert!(del.ok && del.fs_changed);
+    let (clean, calls) = extract_tool_calls("Создаю файл.\n<tool>{\"tool\":\"list_dir\",\"path\":\".\"}</tool>\nГотово.");
+    assert_eq!(calls.len(), 1);
+    assert!(!clean.contains("<tool>") && clean.contains("Создаю файл."));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_stream_parser_splits_inner_tool_and_lab_tags_cleanly() {
+    use neuromod_agent::qwen_bridge::InnerTagStreamParser;
+
+    let raw = "<inner>Проверяю код и верстак.</inner>Пишу файл.<tool>{\"tool\":\"write_file\",\"path\":\"a.txt\",\"content\":\"hi\"}</tool> Запускаю стенд.<lab>[{\"op\":\"laser\",\"active\":false}]</lab> Всё чисто!";
+    let mut parser = InnerTagStreamParser::new();
+    let mut streamed = String::new();
+    let mut labs = Vec::new();
+    let mut tools = Vec::new();
+
+    // Feed tiny 3-char chunks to stress-test split tags across chunk boundaries
+    let chars: Vec<char> = raw.chars().collect();
+    for chunk in chars.chunks(3) {
+        let s: String = chunk.iter().collect();
+        parser.push(&s, &mut |d| streamed.push_str(d));
+        labs.extend(parser.take_lab_blocks());
+        tools.extend(parser.take_tool_blocks());
+    }
+    let (spoken, inner, rem_labs, rem_tools) = parser.finish_with_labs_and_tools(&mut |d| streamed.push_str(d));
+    labs.extend(rem_labs);
+    tools.extend(rem_tools);
+
+    assert_eq!(inner.trim(), "Проверяю код и верстак.");
+    assert_eq!(tools.len(), 1);
+    assert!(tools[0].contains("\"write_file\""));
+    assert_eq!(labs.len(), 1);
+    assert!(labs[0].contains("\"laser\""));
+    assert!(!streamed.contains("<tool>") && !streamed.contains("<lab>") && !streamed.contains("<inner>"));
+    assert!(spoken.contains("Пишу файл.") && spoken.contains("Всё чисто!"), "spoken={spoken}");
+    assert!(streamed.contains("Пишу файл.") && streamed.contains("Всё чисто!"), "streamed={streamed}");
+}
+
+#[test]
+fn test_antigravity_ide_http_endpoints() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+    use std::time::Duration;
+
+    let tmp_ws = std::env::temp_dir().join("neuromod_ide_http_ws");
+    let _ = std::fs::remove_dir_all(&tmp_ws);
+    std::fs::create_dir_all(&tmp_ws).unwrap();
+
+    let (orch, root) = make_orchestrator("ide_http", 5.0);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().unwrap();
+
+    let server_handle = thread::spawn(move || {
+        let _ = neuromod_agent::server::serve_on_listener(listener, orch);
+    });
+    thread::sleep(Duration::from_millis(80));
+
+    let http_req = |method: &str, path: &str, body: &str| -> String {
+        let mut s = TcpStream::connect(addr).expect("connect test server");
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+
+    // 1. UI assets served cleanly
+    let idx = http_req("GET", "/", "");
+    assert!(idx.contains("200 OK") && idx.contains("DualWeight Antigravity Studio"));
+    assert!(http_req("GET", "/ide.css", "").contains("200 OK"));
+    assert!(http_req("GET", "/ide.js", "").contains("200 OK"));
+    assert!(http_req("GET", "/webgl_lab.js", "").contains("200 OK"));
+
+    // 2. Switch workspace to clean temp dir
+    let sw_body = serde_json::json!({ "path": tmp_ws.to_string_lossy() }).to_string();
+    let sw = http_req("POST", "/api/workspace", &sw_body);
+    assert!(sw.contains("\"ok\":true"), "sw={sw}");
+
+    // 3. Write, read, tree, search, preview HTML
+    let wb = serde_json::json!({ "path": "demo.html", "content": "<h1>HELLO_ANTIGRAVITY</h1>" }).to_string();
+    assert!(http_req("POST", "/api/fs/write", &wb).contains("\"ok\":true"));
+
+    let rb = http_req("POST", "/api/fs/read", &serde_json::json!({ "path": "demo.html" }).to_string());
+    assert!(rb.contains("HELLO_ANTIGRAVITY"));
+
+    let tb = http_req("GET", "/api/fs/tree", "");
+    assert!(tb.contains("demo.html"));
+
+    let sb = http_req("POST", "/api/fs/search", &serde_json::json!({ "query": "HELLO_ANTIGRAVITY" }).to_string());
+    assert!(sb.contains("demo.html"));
+
+    let prev = http_req("GET", "/api/preview/demo.html", "");
+    assert!(prev.contains("text/html") && prev.contains("<h1>HELLO_ANTIGRAVITY</h1>"));
+
+    // 4. Terminal execution + stop flag + clean shutdown
+    let term = http_req("POST", "/api/terminal/run", &serde_json::json!({ "cmd": "Write-Output 'IDE_TERM_OK'" }).to_string());
+    assert!(term.contains("IDE_TERM_OK") && term.contains("\"ok\":true"));
+
+    assert!(http_req("POST", "/api/agent/stop", "").contains("\"ok\":true"));
+    let _ = http_req("POST", "/api/shutdown", "");
+    let _ = server_handle.join();
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&tmp_ws);
 }

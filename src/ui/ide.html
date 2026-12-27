@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DualWeight Antigravity Studio</title>
+<link rel="stylesheet" href="/ide.css">
+</head>
+<body>
+<div class="ide-root">
+  <!-- Top Titlebar -->
+  <header class="titlebar">
+    <div class="tb-left">
+      <div class="brand">
+        <span class="brand-dot" id="brandDot"></span>
+        <span>DualWeight</span>
+        <span class="brand-sub">Antigravity IDE</span>
+      </div>
+      <button class="ws-pill" id="workspacePill" title="Сменить рабочую папку или создать новый проект">
+        <span>📁</span>
+        <span class="ws-pill-name" id="wsName">dualweight_workspace</span>
+      </button>
+    </div>
+
+    <div class="tb-center">
+      <button class="tb-btn active" id="toggleExplorerBtn" title="Файлы и поиск">📂 Файлы</button>
+      <button class="tb-btn active" id="toggleEditorBtn" title="Редактор кода">📝 Редактор</button>
+      <button class="tb-btn active" id="toggleTermBtn" title="Встроенный терминал">⌨ Терминал</button>
+      <button class="tb-btn lab-btn" id="toggleLabBtn" title="3D физический верстак (WebGL)">🧊 3D Лаб</button>
+    </div>
+
+    <div class="tb-right">
+      <div class="ctx-badge" id="ctxBadge" title="64K SSD KV-Cache + бесконечная память на диске">64K SSD · <b id="ctxHot">0</b> tok</div>
+      <button class="tb-btn" id="toggleBrainBtn" title="Живое тело, эмоции и поток мыслей">🧠 <span id="topEmo">спокойствие</span> · <span id="topHr">72</span></button>
+      <button class="tb-btn danger" id="shutdownBtn" title="Выключить сервер и полностью освободить видеокарту (0 MB VRAM)">⏻ Выключить</button>
+    </div>
+  </header>
+
+  <!-- LivingMind Brain & Somatic Drawer -->
+  <div class="brain-drawer" id="brainDrawer">
+    <div class="bd-head">
+      <span>🧠 Живое тело и разум DualWeight</span>
+      <button class="mini-btn" id="closeBrainBtn">✕</button>
+    </div>
+    <div class="bd-grid">
+      <div class="bd-card"><div class="bd-lbl">Эмоция</div><div class="bd-val" id="bdEmo">спокойствие</div></div>
+      <div class="bd-card"><div class="bd-lbl">Пульс</div><div class="bd-val" id="bdHr">72 уд/м</div></div>
+    </div>
+    <div class="bd-bars">
+      <div class="bd-bar-row"><div class="bd-bar-top"><span>Кортизол</span><span id="bdCortV">0.08</span></div><div class="bd-track"><div class="bd-fill" id="bdCortF" style="width:8%;background:#ef4444"></div></div></div>
+      <div class="bd-bar-row"><div class="bd-bar-top"><span>Дофамин</span><span id="bdDopaV">0.50</span></div><div class="bd-track"><div class="bd-fill" id="bdDopaF" style="width:50%;background:#10b981"></div></div></div>
+      <div class="bd-bar-row"><div class="bd-bar-top"><span>Туман</span><span id="bdFogV">0%</span></div><div class="bd-track"><div class="bd-fill" id="bdFogF" style="width:0%;background:#94a3b8"></div></div></div>
+      <div class="bd-bar-row"><div class="bd-bar-top"><span>Оцепенение</span><span id="bdFrzV">0%</span></div><div class="bd-track"><div class="bd-fill" id="bdFrzF" style="width:0%;background:#60a5fa"></div></div></div>
+      <div class="bd-bar-row"><div class="bd-bar-top"><span>Слёзы</span><span id="bdTearV">0%</span></div><div class="bd-track"><div class="bd-fill" id="bdTearF" style="width:0%;background:#38bdf8"></div></div></div>
+    </div>
+    <div class="bd-thought-box">
+      <div class="bd-lbl">Поток мыслей</div>
+      <div class="bd-thought-text" id="bdThought">Тихое присутствие…</div>
+    </div>
+    <div class="bd-ssd" id="bdSsd">SSD-контекст: 64K окно · ожидание телеметрии…</div>
+  </div>
+
+  <!-- Main 3-Column IDE Workspace -->
+  <div class="ide-body">
+    <!-- Left Column: Explorer & Search -->
+    <aside class="explorer-pane" id="explorerPane">
+      <div class="pane-tabs">
+        <button class="pane-tab active" id="tabFilesBtn">Файлы</button>
+        <button class="pane-tab" id="tabSearchBtn">Поиск</button>
+      </div>
+
+      <div id="filesView" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+        <div class="exp-toolbar">
+          <span id="wsShortPath" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Проект</span>
+          <div class="exp-actions">
+            <button class="mini-btn" id="newFileBtn" title="Новый файл">+Ф</button>
+            <button class="mini-btn" id="newFolderBtn" title="Новая папка">+П</button>
+            <button class="mini-btn" id="refreshTreeBtn" title="Обновить дерево">↻</button>
+          </div>
+        </div>
+        <div class="tree-scroll" id="fileTree"></div>
+      </div>
+
+      <div id="searchView" style="display:none;flex-direction:column;flex:1;min-height:0;">
+        <div class="search-box-wrap">
+          <input class="search-input" id="searchInput" placeholder="Поиск по проекту (Enter)...">
+          <button class="mini-btn" id="searchGoBtn">🔎</button>
+        </div>
+        <div class="search-results" id="searchResults">
+          <div style="padding:10px;color:var(--dim);font-size:12px;">Введи текст для поиска по всем файлам рабочей папки.</div>
+        </div>
+      </div>
+
+      <div class="living-strip" id="livingStrip" title="Открыть живые параметры тела и мыслей">
+        <div class="ls-top">
+          <span class="ls-emo" id="lsEmo">спокойствие</span>
+          <span class="ls-hr" id="lsHr">72 уд/м</span>
+        </div>
+        <div class="ls-thought" id="lsThought">Тихое присутствие…</div>
+      </div>
+    </aside>
+
+    <!-- Center Column: Code Editor + Preview + 3D Lab + Terminal -->
+    <main class="center-pane" id="centerPane">
+      <div class="editor-tabs-bar">
+        <div class="tabs-list" id="editorTabs"></div>
+        <div class="editor-actions">
+          <button class="ed-btn primary" id="saveFileBtn" style="display:none" title="Сохранить файл (Ctrl+S)">💾 Сохранить</button>
+          <button class="ed-btn" id="togglePreviewBtn" style="display:none" title="Живое превью HTML / Markdown">▶ Превью</button>
+          <button class="ed-btn" id="runCurrentBtn" style="display:none" title="Запустить текущий скрипт в терминале">⚡ Запустить</button>
+        </div>
+      </div>
+
+      <div class="editor-stage">
+        <div class="code-wrap" id="codeWrap">
+          <div class="editor-empty" id="editorEmpty">
+            <h2>DualWeight Antigravity Studio</h2>
+            <p>Открой файл слева или просто напиши задачу агенту справа — он сам создаст файлы, поправит код, запустит терминал и проверит результат.</p>
+            <p style="margin-top:10px;font-size:12px;">Рабочая папка: <code id="emptyWsPath">…</code></p>
+          </div>
+          <div class="gutter" id="codeGutter" style="display:none">1</div>
+          <textarea class="code-area" id="codeArea" spellcheck="false" style="display:none"></textarea>
+        </div>
+
+        <div class="preview-pane" id="previewPane">
+          <div class="preview-head">
+            <span id="previewTitle">Превью</span>
+            <div style="display:flex;gap:4px;">
+              <button class="mini-btn" id="reloadPreviewBtn" title="Обновить превью">↻</button>
+              <button class="mini-btn" id="closePreviewBtn" title="Закрыть превью">✕</button>
+            </div>
+          </div>
+          <iframe class="preview-iframe" id="previewIframe" style="display:none"></iframe>
+          <div class="preview-md ai-body" id="previewMd" style="display:none"></div>
+        </div>
+
+        <!-- Blender 4.x Pure-WebGL 3D Lab Viewport -->
+        <section class="lab-pane" id="labPane">
+          <canvas id="labCanvas"></canvas>
+          <div class="vp-hud">
+            <div class="vp-title" id="vpTitle">3D Физический верстак</div>
+            <div class="vp-action"><span class="vp-action-dot"></span><span id="vpAction">Подключение к физическому движку…</span></div>
+            <div class="vp-stats" id="vpStats">Тел: — | T: — K</div>
+          </div>
+          <div class="vp-tools">
+            <button class="vp-btn" id="vpResetBtn" title="Сбросить камеру">⟲</button>
+            <button class="vp-btn" id="vpFullBtn" title="На весь экран">⛶</button>
+            <button class="vp-btn" id="vpCloseBtn" title="Закрыть 3D-вид">✕</button>
+          </div>
+          <canvas id="vpGizmo" width="156" height="156"></canvas>
+          <div class="vp-hint">ЛКМ вращать · Колесо зум · ПКМ / Shift сдвиг · Двойной клик сброс</div>
+        </section>
+      </div>
+
+      <!-- Integrated Terminal -->
+      <section class="terminal-pane" id="terminalPane">
+        <div class="term-head">
+          <span>⌨ Терминал PowerShell · <span id="termCwd" style="font-family:var(--mono);color:#94a3b8;"></span></span>
+          <div style="display:flex;gap:5px;">
+            <button class="mini-btn" id="clearTermBtn">Очистить</button>
+            <button class="mini-btn" id="hideTermBtn">✕</button>
+          </div>
+        </div>
+        <div class="term-log" id="termLog">
+          <div style="color:var(--dim);font-size:11.5px;">Здесь в реальном времени отображаются все команды DualWeight и твои команды в рабочей папке.</div>
+        </div>
+        <div class="term-input-row">
+          <span class="term-prompt">PS&gt;</span>
+          <input class="term-input" id="termInput" placeholder="Введи команду PowerShell (например: python main.py, cargo test, ls) и нажми Enter...">
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Column: Antigravity Agent Chat -->
+    <section class="chat-pane" id="chatPane">
+      <div class="chat-head">
+        <div class="mode-pills" id="modePills">
+          <button class="mode-pill active" data-mode="agent" title="Полный автономный режим: файлы, код, терминал, самопроверка">⚡ Агент IDE</button>
+          <button class="mode-pill" data-mode="chat" title="Обычный живой диалог DualWeight">💬 Чат</button>
+          <button class="mode-pill" data-mode="dream" title="Научный режим: физика, самокритика и расчёты">🔬 Учёный</button>
+        </div>
+        <div style="display:flex;gap:5px;">
+          <button class="mini-btn" id="newChatBtn" title="Начать новый диалог">+ Новый чат</button>
+          <button class="mini-btn" id="expandChatBtn" title="Развернуть чат на весь экран">⇔</button>
+        </div>
+      </div>
+
+      <div class="chat-scroll" id="chatScroll">
+        <div class="chat-inner" id="chatInner">
+          <div class="empty-state" id="emptyState">
+            <h2>Готов кодить и собирать проекты</h2>
+            <p>В режиме <b>⚡ Агент IDE</b> DualWeight сам читает и правит файлы, запускает команды, видит ошибки компиляции и чинит их в цикле.</p>
+            <div class="quick-chips">
+              <button class="q-chip" data-prompt="Осмотри рабочую папку и скажи, какие файлы сейчас внутри.">📂 Осмотреть проект</button>
+              <button class="q-chip" data-prompt="Создай красивую игру Арканоид в index.html с неоновой графикой и счётом, проверь файл и скажи что готово.">🎮 Сделать игру HTML</button>
+              <button class="q-chip" data-prompt="Напиши Python-скрипт bench.py с алгоритмом поиска простых чисел и тестами, запусти его в терминале и покажи результат.">🐍 Скрипт + автотест</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="input-box">
+          <textarea id="input" rows="1" placeholder="Опиши задачу для DualWeight Antigravity..."></textarea>
+          <button class="send-btn" id="sendBtn" title="Отправить (Enter)">↑</button>
+        </div>
+        <div class="composer-hint">
+          <span id="modeHint">⚡ Агент IDE: файлы + терминал + автопочинка до 10 шагов</span>
+          <span>Shift+Enter — перенос</span>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- Workspace Picker Modal -->
+<div class="modal-backdrop" id="wsModal">
+  <div class="modal-box">
+    <div class="modal-title">📁 Рабочая папка проекта</div>
+    <div class="modal-field">
+      <label>Открыть существующую папку (полный путь на ПК):</label>
+      <input class="modal-input" id="wsPathInput" placeholder="C:\Users\kamil\.gemini\antigravity\scratch\...">
+    </div>
+    <div class="modal-field">
+      <label>Или создать новый чистый проект в scratch:</label>
+      <div style="display:flex;gap:8px;">
+        <input class="modal-input" id="wsNewProjInput" placeholder="например: my_game или quant_sim">
+        <button class="ed-btn primary" id="wsCreateBtn" style="white-space:nowrap;">+ Создать</button>
+      </div>
+    </div>
+    <div id="wsModalErr" style="color:#fca5a5;font-size:12px;min-height:16px;"></div>
+    <div class="modal-row">
+      <button class="ed-btn" id="wsCancelBtn">Отмена</button>
+      <button class="ed-btn primary" id="wsOpenBtn">Открыть папку</button>
+    </div>
+  </div>
+</div>
+
+<script src="/webgl_lab.js"></script>
+<script src="/ide.js"></script>
+</body>
+</html>
