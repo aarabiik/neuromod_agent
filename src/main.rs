@@ -37,7 +37,7 @@ struct CliArgs {
     port: u16,
     qwen4: bool,
     cpu_moe: Option<usize>,
-    ctx_size: usize,
+    ctx_size: Option<usize>,
 }
 
 fn parse_args() -> CliArgs {
@@ -64,7 +64,7 @@ fn parse_args() -> CliArgs {
         port: 8765,
         qwen4: false,
         cpu_moe: None,
-        ctx_size: 8192,
+        ctx_size: None,
     };
     let mut i = 2;
     while i < args.len() {
@@ -96,7 +96,7 @@ fn parse_args() -> CliArgs {
             "--port" if i + 1 < args.len() => { cli.port = args[i + 1].parse().unwrap_or(8765); i += 2; }
             "--qwen4" => { cli.qwen4 = true; i += 1; }
             "--cpu-moe" if i + 1 < args.len() => { cli.cpu_moe = args[i + 1].parse().ok(); i += 2; }
-            "--ctx" if i + 1 < args.len() => { cli.ctx_size = args[i + 1].parse().unwrap_or(8192); i += 2; }
+            "--ctx" if i + 1 < args.len() => { cli.ctx_size = args[i + 1].parse().ok(); i += 2; }
             _ => { i += 1; }
         }
     }
@@ -363,7 +363,7 @@ fn main() {
             let qwen = if serve_cli.qwen4 {
                 let mut qcfg = neuromod_agent::qwen_bridge::QwenConfig::default();
                 if let Some(m) = serve_cli.cpu_moe { qcfg.n_cpu_moe = m; }
-                qcfg.ctx_size = serve_cli.ctx_size;
+                if let Some(cs) = serve_cli.ctx_size { qcfg.ctx_size = cs; }
                 Some(neuromod_agent::qwen_bridge::QwenBridge::start(qcfg).expect("Failed to start Qwen4-35B-A3B"))
             } else {
                 None

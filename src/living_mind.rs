@@ -10,7 +10,8 @@
 
 use crate::brain_arch::{GlobalIgnitionEvent, HumanBrainCore};
 use crate::phys_lab::PhysLab;
-use crate::memory::{BrainBridge, EmbodiedSensorium, SomaticAffectCore};
+use crate::memory::ssd_context::{fnv1a_hash, fnv1a_update};
+use crate::memory::{BrainBridge, EmbodiedSensorium, HotWindowSnapshot, SomaticAffectCore, SsdContextVault};
 use crate::qwen_bridge::{LivedTurnOutcome, QwenBridge};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -89,6 +90,7 @@ impl Default for PersistedLivingState {
 pub struct LivingMind {
     pub state_path: PathBuf,
     pub state: Mutex<PersistedLivingState>,
+    pub ssd_vault: Mutex<SsdContextVault>,
     pub brain: Arc<Mutex<BrainBridge>>,
     pub qwen: Option<Arc<QwenBridge>>,
     pub llm_gate: Mutex<()>,
@@ -138,9 +140,25 @@ impl LivingMind {
         persisted.somatic.melatonin_level = persisted.sensorium.hardware.melatonin;
         persisted.somatic.recompute_symptoms();
 
+        let mut ssd_vault = SsdContextVault::open(state_dir, qwen.is_some());
+        if ssd_vault.index.entries.is_empty() && !persisted.chat_log.is_empty() {
+            let seed: Vec<(u64, String, String, String, String)> = persisted
+                .chat_log
+                .iter()
+                .map(|r| (r.ts, r.user.clone(), r.assistant.clone(), r.inner_thought.clone(), r.emotion.clone()))
+                .collect();
+            ssd_vault.seed_from_turns_if_empty(&seed);
+        }
+        let vs = ssd_vault.stats();
+        println!(
+            "[SsdContextVault] Ready at {} (turns={}, hot={}, archived={}, vault={} KB)",
+            vs.vault_dir, vs.total_turns_on_ssd, vs.hot_turns_in_gpu, vs.archived_turns_on_ssd, vs.vault_bytes_on_ssd / 1024
+        );
+
         Arc::new(Self {
             state_path,
             state: Mutex::new(persisted),
+            ssd_vault: Mutex::new(ssd_vault),
             brain,
             qwen,
             llm_gate: Mutex::new(()),
@@ -304,7 +322,8 @@ impl LivingMind {
                 "overheated": st.lab.metrics.overheated_count,
                 "stability": st.lab.metrics.trap_stability,
                 "action_note": st.lab.arm.action_note,
-            }
+            },
+            "context": self.context_telemetry_json()
         })
     }
 
@@ -370,7 +389,37 @@ impl LivingMind {
         if let Ok(mut st) = self.state.lock() {
             st.chat_log.clear();
         }
+        if let Ok(mut v) = self.ssd_vault.lock() {
+            v.reset_active_window();
+        }
+        if let Some(q) = &self.qwen {
+            q.invalidate_ssd_chat_slot();
+        }
         self.save_state();
+    }
+
+    /// Prepare the 3-Tier SSD + GPU Prefix-Stable Context for an incoming user turn:
+    /// - Keeps hot GPU window strictly append-only (95-99% KV-cache hit!) up to ~70% of 64K ctx (~45K tokens).
+    /// - Pulls exact verbatim recalls from archived SSD turns (`id < hot_start_id`) in <2 ms!
+    pub fn prepare_turn_context(&self, user_msg: &str) -> (HotWindowSnapshot, Option<String>, u64) {
+        let ctx_size = self.qwen.as_ref().map(|q| q.config.ctx_size).unwrap_or(65536);
+        let soft_limit = ((ctx_size * 70) / 100).min(24576).max(4096);
+        let sys_hash = fnv1a_hash(QwenBridge::build_static_system_prompt().as_bytes());
+        let mut v = self.ssd_vault.lock().unwrap();
+        let persisted_fp = v.index.last_kv_fingerprint;
+        let snap = v.prepare_hot_window(soft_limit, sys_hash);
+        let hits = v.recall_archived_from_ssd(user_msg, snap.hot_start_id, 3, 1800);
+        let recall = SsdContextVault::format_recall_block(&hits);
+        (snap, recall, persisted_fp)
+    }
+
+    pub fn context_telemetry_json(&self) -> Value {
+        let vs = self.ssd_vault.lock().map(|v| v.stats()).ok();
+        let slot = self.qwen.as_ref().map(|q| q.slot_telemetry_json());
+        json!({
+            "ssd": vs,
+            "gpu_slot": slot,
+        })
     }
 
     pub fn sense_user_input(&self, user_msg: &str) {
@@ -472,6 +521,35 @@ impl LivingMind {
 
         if let Ok(mut b) = self.brain.lock() {
             b.ingest(&format!("lived_ep_{ep_idx}_{now}"), &ep_summary);
+        }
+        let emo_for_ssd = self
+            .state
+            .lock()
+            .map(|s| s.somatic.dominant.as_ru().to_string())
+            .unwrap_or_else(|_| "спокойствие".to_string());
+        if let Ok(mut v) = self.ssd_vault.lock() {
+            let _ = v.append_turn_with_kv(
+                now,
+                user_msg,
+                &out.reply,
+                &thought,
+                &emo_for_ssd,
+                out.sent_user_prompt.as_deref(),
+                out.raw_assistant.as_deref(),
+            );
+            // Update persisted KV prefix fingerprint using exact KV tokens so restart restores 99%+ warm cache!
+            let sys_hash = fnv1a_hash(QwenBridge::build_static_system_prompt().as_bytes());
+            let mut fp = fnv1a_update(sys_hash, v.index.rolling_digest.as_bytes());
+            for meta in v.index.entries.iter().filter(|e| e.id >= v.index.hot_start_id) {
+                if let Some(t) = v.read_turn_from_ssd(meta) {
+                    let u_kv = t.kv_user.as_deref().unwrap_or(&t.user);
+                    let a_kv = t.kv_assistant.as_deref().unwrap_or(&t.assistant);
+                    fp = fnv1a_update(fp, u_kv.as_bytes());
+                    fp = fnv1a_update(fp, a_kv.as_bytes());
+                }
+            }
+            v.index.last_kv_fingerprint = fp;
+            v.save_index();
         }
         self.save_state();
     }

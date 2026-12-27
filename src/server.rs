@@ -226,16 +226,18 @@ fn execute_non_streaming_chat(
         "dream" if mind.qwen.is_some() => {
             let _llm_lock = mind.llm_gate.lock().unwrap();
             let prompt = text.clone();
-            let hist = mind.recent_pairs(6);
+            let (ctx_snap, ssd_recall, persisted_fp) = mind.prepare_turn_context(&prompt);
             let som_snap = mind.state.lock().unwrap().somatic.clone();
             let qb = mind.qwen.as_ref().unwrap();
             let felt = mind.felt_body_string();
-            match qb.generate_scientific_invention_stream(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |note| {
+            match qb.generate_scientific_invention_stream_with_ssd_context(
+                &prompt, &ctx_snap.rolling_digest, &ctx_snap.hot_pairs, &som_snap, &mind.brain,
+                Some(&felt), ssd_recall.as_deref(), ctx_snap.prefix_fingerprint, persisted_fp, |note| {
                 if let Ok(mut st) = mind.state.lock() {
                     st.somatic.current_thought = note.to_string();
                     st.somatic.current_thought_source = "диалог".to_string();
                 }
-            }, |_| {}) {
+            }, |_| {}, |blk| { let _ = mind.apply_lab_commands(&[blk.to_string()]); }) {
                 Ok(out) => {
                     let _ = mind.apply_lab_commands(&out.lab_commands); mind.commit_lived_turn(&raw_msg, &out, true);
                     json!({
@@ -263,10 +265,14 @@ fn execute_non_streaming_chat(
         }
         _ if mind.qwen.is_some() => {
             let _llm_lock = mind.llm_gate.lock().unwrap();
-            let hist = mind.recent_pairs(6);
+            let (ctx_snap, ssd_recall, persisted_fp) = mind.prepare_turn_context(&text);
             let som_snap = mind.state.lock().unwrap().somatic.clone();
             let qb = mind.qwen.as_ref().unwrap();
-            let felt = mind.felt_body_string(); match qb.generate_lived_turn_stream(&text, &hist, &som_snap, &mind.brain, Some(&felt), |_| {}) {
+            let felt = mind.felt_body_string();
+            match qb.generate_lived_turn_stream_with_ssd_context(
+                &text, &ctx_snap.rolling_digest, &ctx_snap.hot_pairs, &som_snap, &mind.brain,
+                Some(&felt), ssd_recall.as_deref(), ctx_snap.prefix_fingerprint, persisted_fp, |_| {}, |blk| { let _ = mind.apply_lab_commands(&[blk.to_string()]); },
+            ) {
                 Ok(out) => {
                     let _ = mind.apply_lab_commands(&out.lab_commands); mind.commit_lived_turn(&raw_msg, &out, false);
                     json!({
@@ -331,6 +337,10 @@ fn handle_connection(
         }
         ("GET", "/api/brain") => {
             let payload = mind.brain_telemetry_json().to_string();
+            write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
+        }
+        ("GET", "/api/context") => {
+            let payload = mind.context_telemetry_json().to_string();
             write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", payload.as_bytes());
         }
         ("GET", "/api/lab") => {
@@ -495,7 +505,7 @@ fn handle_connection(
                 let _wait_guard = UserWaitingGuard::acquire(&mind);
                 let _llm_lock = mind.llm_gate.lock().unwrap();
                 let prompt = text.clone();
-                let hist = mind.recent_pairs(6);
+                let (ctx_snap, ssd_recall, persisted_fp) = mind.prepare_turn_context(&prompt);
                 let som_snap = mind.state.lock().unwrap().somatic.clone();
                 let qb = mind.qwen.as_ref().unwrap();
                 let felt = mind.felt_body_string();
@@ -503,30 +513,41 @@ fn handle_connection(
                 let res = {
                     let stream_cell = std::cell::RefCell::new(&mut stream);
                     if eff_mode == "dream" {
-                        qb.generate_scientific_invention_stream_with_lab(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |note| {
-                            if let Ok(mut st) = mind.state.lock() {
-                                st.somatic.current_thought = note.to_string();
-                                st.somatic.current_thought_source = "диалог".to_string();
-                            }
-                        }, |delta| {
-                            let _ = write_sse_event(&mut stream_cell.borrow_mut(), "delta", &json!({ "t": delta }));
-                        }, |lab_blk| {
-                            let reps = mind.apply_lab_commands(&[lab_blk.to_string()]);
-                            if !reps.is_empty() {
-                                live_lab_reports.extend(reps.clone());
-                                let _ = write_sse_event(&mut stream_cell.borrow_mut(), "lab_updated", &json!({ "reports": reps }));
-                            }
-                        })
+                        qb.generate_scientific_invention_stream_with_ssd_context(
+                            &prompt, &ctx_snap.rolling_digest, &ctx_snap.hot_pairs, &som_snap, &mind.brain,
+                            Some(&felt), ssd_recall.as_deref(), ctx_snap.prefix_fingerprint, persisted_fp,
+                            |note| {
+                                if let Ok(mut st) = mind.state.lock() {
+                                    st.somatic.current_thought = note.to_string();
+                                    st.somatic.current_thought_source = "диалог".to_string();
+                                }
+                            },
+                            |delta| {
+                                let _ = write_sse_event(&mut stream_cell.borrow_mut(), "delta", &json!({ "t": delta }));
+                            },
+                            |lab_blk| {
+                                let reps = mind.apply_lab_commands(&[lab_blk.to_string()]);
+                                if !reps.is_empty() {
+                                    live_lab_reports.extend(reps.clone());
+                                    let _ = write_sse_event(&mut stream_cell.borrow_mut(), "lab_updated", &json!({ "reports": reps }));
+                                }
+                            },
+                        )
                     } else {
-                        qb.generate_lived_turn_stream_with_lab(&prompt, &hist, &som_snap, &mind.brain, Some(&felt), |delta| {
-                            let _ = write_sse_event(&mut stream_cell.borrow_mut(), "delta", &json!({ "t": delta }));
-                        }, |lab_blk| {
-                            let reps = mind.apply_lab_commands(&[lab_blk.to_string()]);
-                            if !reps.is_empty() {
-                                live_lab_reports.extend(reps.clone());
-                                let _ = write_sse_event(&mut stream_cell.borrow_mut(), "lab_updated", &json!({ "reports": reps }));
-                            }
-                        })
+                        qb.generate_lived_turn_stream_with_ssd_context(
+                            &prompt, &ctx_snap.rolling_digest, &ctx_snap.hot_pairs, &som_snap, &mind.brain,
+                            Some(&felt), ssd_recall.as_deref(), ctx_snap.prefix_fingerprint, persisted_fp,
+                            |delta| {
+                                let _ = write_sse_event(&mut stream_cell.borrow_mut(), "delta", &json!({ "t": delta }));
+                            },
+                            |lab_blk| {
+                                let reps = mind.apply_lab_commands(&[lab_blk.to_string()]);
+                                if !reps.is_empty() {
+                                    live_lab_reports.extend(reps.clone());
+                                    let _ = write_sse_event(&mut stream_cell.borrow_mut(), "lab_updated", &json!({ "reports": reps }));
+                                }
+                            },
+                        )
                     }
                 };
                 match res {

@@ -398,7 +398,7 @@ fn test_russian_stemmer_and_qwen4_somatic_bridge() {
     assert_eq!(s_calm_a, s_calm_b);
     assert!(!s_calm_a.contains("туман="));
     let qcfg = neuromod_agent::qwen_bridge::QwenConfig::default();
-    assert_eq!(qcfg.n_cpu_moe, 28);
+    assert!(qcfg.n_cpu_moe >= 28 && qcfg.ctx_size >= 65536);
     assert_eq!(qcfg.threads, 6);
 
     // 4. Clean removal of <think>...</think> blocks
@@ -755,4 +755,94 @@ fn test_phys_lab_ferrofluid_dipole_chaining_and_programmable_morph() {
     let good_lp = NeuralDynamics { mean_surprisal: 0.7, peak_surprisal: 1.2, mean_entropy: 0.85, entropy_drop: 0.1, n_tokens: 20 };
     assert!(!QwenBridge::pfc_accepts_thought("А я весь вечер навязчиво дозировал, warно-то структурировал живое.", &good_lp, &[]));
     assert!(QwenBridge::pfc_accepts_thought("Лазер режет воду над пустой матрицей LiNbO3 и пора его выключить.", &good_lp, &[]));
+}
+#[test]
+fn test_ssd_context_vault_block_compaction_prefix_stability_and_bm25_recall() {
+    use neuromod_agent::memory::ssd_context::{fnv1a_hash, SsdContextVault};
+    use neuromod_agent::memory::SomaticAffectCore;
+    use neuromod_agent::qwen_bridge::QwenBridge;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "neuromod_ssd_ctx_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    let mut vault = SsdContextVault::open(&tmp_dir, false);
+    let sys_hash = fnv1a_hash(QwenBridge::build_static_system_prompt().as_bytes());
+
+    // Turn 0: plant a specific secret code & Rust function name!
+    vault
+        .append_turn(
+            1000,
+            "Запомни секретный код проекта КВАНТ-9042 и имя функции compute_lorentz_drift на Rust.",
+            "Запомнил код КВАНТ-9042 и функцию compute_lorentz_drift для расчёта дрейфа в магнитном поле.",
+            "Важный идентификатор для будущего.",
+            "интерес",
+        )
+        .expect("append turn 0");
+
+    // Verify 100% prefix stability across turns 1..4 while under soft_limit!
+    let mut prev_start = 0u64;
+    for i in 1..=4u64 {
+        vault
+            .append_turn(
+                1000 + i,
+                &format!("Обсуждение шага {i}: физика волн и резонаторов на кристалле LiNbO3."),
+                &format!("Подробный ответ шага {i}: стоячие поверхностные акустические волны удерживают наночастицы."),
+                "",
+                "спокойствие",
+            )
+            .expect("append turn");
+        let snap = vault.prepare_hot_window(2500, sys_hash);
+        assert_eq!(snap.hot_start_id, prev_start, "Hot prefix must stay append-only under soft limit!");
+        assert!(!snap.compacted_now);
+        prev_start = snap.hot_start_id;
+    }
+
+    // Add heavy turns to trigger ONE clean block compaction (~50% archived onto SSD, rest stays hot!)
+    let big_body = "Расчёт диполь-дипольного взаимодействия феррожидкости в неоднородном магнитном поле катушек. ".repeat(18);
+    for i in 5..=14u64 {
+        vault
+            .append_turn(1000 + i, &format!("Вопрос {i}: {big_body}"), &format!("Ответ {i}: {big_body}"), "", "интерес")
+            .expect("append heavy turn");
+    }
+    let snap_compact = vault.prepare_hot_window(1200, sys_hash);
+    assert!(snap_compact.compacted_now, "Expected block compaction once hot tokens exceed soft limit");
+    assert!(snap_compact.hot_start_id > 0 && snap_compact.archived_turns >= 4);
+    assert!(!snap_compact.rolling_digest.is_empty(), "Rolling episodic digest must preserve archived summary");
+    assert_eq!(snap_compact.total_ssd_turns, 15);
+
+    // Next turn after compaction must NOT re-compact (remains prefix-stable!)
+    vault
+        .append_turn(1020, "Короткий вопрос после сжатия.", "Короткий ответ.", "", "спокойствие")
+        .expect("append post-compact");
+    let snap_next = vault.prepare_hot_window(1200, sys_hash);
+    assert!(!snap_next.compacted_now, "Prefix must remain stable after block compaction!");
+    assert_eq!(snap_next.hot_start_id, snap_compact.hot_start_id);
+
+    // Active SSD Recall MUST retrieve archived turn #0 verbatim by byte offset using exact code & function name!
+    let hits = vault.recall_archived_from_ssd(
+        "Напомни наш секретный код КВАНТ-9042 и как называлась функция compute_lorentz_drift?",
+        snap_next.hot_start_id,
+        3,
+        1400,
+    );
+    assert!(!hits.is_empty(), "SSD recall must find archived turn #0");
+    assert_eq!(hits[0].turn_id, 0);
+    let formatted = SsdContextVault::format_recall_block(&hits).unwrap();
+    assert!(formatted.contains("КВАНТ-9042") && formatted.contains("compute_lorentz_drift"), "formatted={formatted}");
+
+    // Verify 100% static system prompt immutability across changing somatic/body states
+    let s1 = QwenBridge::build_static_system_prompt();
+    let s2 = QwenBridge::build_static_system_prompt();
+    assert_eq!(s1, s2);
+    let som = SomaticAffectCore::new_tabula_rasa();
+    let env = QwenBridge::build_turn_envelope("Привет", &som, None, Some("GPU 48°C"), Some(&formatted), None);
+    assert!(env.contains("GPU 48°C") && env.contains("КВАНТ-9042") && env.contains("Привет"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
